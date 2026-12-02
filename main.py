@@ -1,4 +1,5 @@
 from __future__ import annotations
+# PDF AI Vision Solver (WearOS + Desktop)
 
 import base64
 import hashlib
