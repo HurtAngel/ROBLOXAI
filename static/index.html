@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, viewport-fit=cover" />
 <meta name="theme-color" content="#09090b" />
 <title>PDF AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
@@ -322,6 +325,34 @@
     padding: 4px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface);
   }
 
+  .kitap-card {
+    margin-top: 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    padding: 10px;
+  }
+  .kitap-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 8px;
+  }
+  .kitap-stage {
+    position: relative;
+    width: 100%;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #fff;
+    cursor: zoom-in;
+  }
+  .kitap-stage img {
+    width: 100%; height: auto; display: block;
+  }
+  .kitap-overlay {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+
   .spinner-box { display: none; padding: 24px 0; text-align: center; color: var(--muted); font-size: 13px; }
   .spinner {
     width: 24px; height: 24px; border-radius: 50%;
@@ -549,6 +580,17 @@
           <div style="color:var(--dim); padding:24px 0; text-align:center;">
             Sayfa seçip ÇÖZ dediğinizde net cevap ve ana işlem burada görünür.
           </div>
+        </div>
+
+        <div id="kitap-box" class="kitap-card" style="display:none;">
+          <div class="kitap-head">
+            <span class="panel-label">Kitaba Yazılacak (Sayfa Üzeri)</span>
+            <div class="row">
+              <button id="kitap-toggle-btn" class="btn-ghost" onclick="toggleKitapInk()">Notları Gizle</button>
+              <button class="btn-ghost" onclick="openLightboxKitap()">Büyüt</button>
+            </div>
+          </div>
+          <div id="kitap-stage" class="kitap-stage" onclick="openLightboxKitap()"></div>
         </div>
 
         <div id="citations-box" class="citations" style="display:none;"></div>
@@ -1000,9 +1042,27 @@ function sanitizeSvg(rawSvg) {
 }
 
 let _svgStore = [];
+let _lastKitapAnnotations = [];
+let _kitapInkVisible = true;
+
+function extractKitapBlock(rawText) {
+  let annotations = [];
+  const cleaned = String(rawText || "").replace(/```kitap\s*([\s\S]*?)```/gi, (_, inner) => {
+    try {
+      const parsed = JSON.parse(inner.trim());
+      if (Array.isArray(parsed.annotations)) annotations = parsed.annotations;
+    } catch {}
+    return "";
+  });
+  return { cleaned, annotations };
+}
+
 function renderAnswerMarkdown(rawText) {
   _svgStore = [];
-  let text = String(rawText || "");
+  const extracted = extractKitapBlock(rawText);
+  _lastKitapAnnotations = extracted.annotations;
+  let text = extracted.cleaned;
+
   text = text.replace(/```svg\s*([\s\S]*?)```/gi, (_, inner) => {
     const m = inner.match(/<svg[\s\S]*?<\/svg>/i);
     if (!m) return "";
@@ -1064,6 +1124,91 @@ function renderAnswerMarkdown(rawText) {
   return html;
 }
 
+function buildKitapOverlaySvg(annotations, w, h) {
+  const colorMap = {
+    blue: "#1d4ed8",
+    red: "#dc2626",
+    green: "#15803d",
+  };
+  const minDim = Math.min(w, h);
+  const fontSize = Math.max(14, Math.round(w * 0.023));
+  const strokeW = Math.max(2, Math.round(w * 0.0032));
+  const elems = annotations.map(a => {
+    const col = colorMap[(a.color || "blue").toLowerCase()] || "#1d4ed8";
+    if (a.type === "circle") {
+      const cx = (Number(a.x) || 50) / 100 * w;
+      const cy = (Number(a.y) || 50) / 100 * h;
+      const r = (Number(a.r) || 2.2) / 100 * minDim;
+      return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="rgba(220,38,38,0.08)" stroke="${col}" stroke-width="${strokeW}" />`;
+    }
+    if (a.type === "line") {
+      const x1 = (Number(a.x1) || 0) / 100 * w;
+      const y1 = (Number(a.y1) || 0) / 100 * h;
+      const x2 = (Number(a.x2) || 0) / 100 * w;
+      const y2 = (Number(a.y2) || 0) / 100 * h;
+      const dash = a.dashed ? `stroke-dasharray="${strokeW * 3},${strokeW * 2}"` : "";
+      const mx = (x1 + x2) / 2 + fontSize * 0.4;
+      const my = (y1 + y2) / 2;
+      const lbl = a.label ? `<text x="${mx}" y="${my}" fill="${col}" font-family="'Kalam', cursive, sans-serif" font-size="${fontSize}" font-weight="700" paint-order="stroke" stroke="rgba(255,255,255,0.9)" stroke-width="${Math.max(3, fontSize * 0.25)}">${escapeHtml(a.label)}</text>` : "";
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${strokeW}" stroke-linecap="round" ${dash} />${lbl}`;
+    }
+    if (a.type === "text" && a.text) {
+      const x = (Number(a.x) || 10) / 100 * w;
+      const y = (Number(a.y) || 50) / 100 * h;
+      return `<text x="${x}" y="${y}" fill="${col}" font-family="'Kalam', cursive, sans-serif" font-size="${fontSize}" font-weight="700" paint-order="stroke" stroke="rgba(255,255,255,0.92)" stroke-width="${Math.max(3, fontSize * 0.26)}" stroke-linejoin="round">${escapeHtml(a.text)}</text>`;
+    }
+    return "";
+  }).join("");
+  return `<svg class="kitap-overlay" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}">${elems}</svg>`;
+}
+
+function getSolvedPageImageUrl(rec) {
+  if (rec.pdf_id && rec.pages && rec.pages.length) {
+    const p = rec.pages[0];
+    const crop = rec.crop || "full";
+    return `/api/pdfs/${rec.pdf_id}/page/${p}?dpi=160&crop=${encodeURIComponent(crop)}&token=${encodeURIComponent(state.token)}`;
+  }
+  return state.customImageB64 || "";
+}
+
+function renderKitapBox(rec) {
+  const box = document.getElementById("kitap-box");
+  const stage = document.getElementById("kitap-stage");
+  const imgUrl = getSolvedPageImageUrl(rec);
+  if (!imgUrl || !_lastKitapAnnotations.length) {
+    box.style.display = "none";
+    stage.innerHTML = "";
+    return;
+  }
+  _kitapInkVisible = true;
+  document.getElementById("kitap-toggle-btn").textContent = "Notları Gizle";
+  box.style.display = "block";
+  stage.innerHTML = `<img id="kitap-img" src="${imgUrl}" alt="Kitaba Yazılacak" />`;
+  const imgEl = document.getElementById("kitap-img");
+  imgEl.onload = () => {
+    const w = imgEl.naturalWidth || 1000;
+    const h = imgEl.naturalHeight || 1400;
+    stage.querySelector("svg.kitap-overlay")?.remove();
+    stage.insertAdjacentHTML("beforeend", buildKitapOverlaySvg(_lastKitapAnnotations, w, h));
+  };
+}
+
+function toggleKitapInk() {
+  _kitapInkVisible = !_kitapInkVisible;
+  const svg = document.querySelector("#kitap-stage svg.kitap-overlay");
+  if (svg) svg.style.display = _kitapInkVisible ? "block" : "none";
+  document.getElementById("kitap-toggle-btn").textContent = _kitapInkVisible ? "Notları Gizle" : "Notları Göster";
+}
+
+function openLightboxKitap() {
+  const stage = document.getElementById("kitap-stage");
+  if (!stage.innerHTML) return;
+  const ct = document.getElementById("lb-content");
+  ct.classList.remove("lb-zoomed");
+  ct.innerHTML = `<div style="position:relative; width:100%; max-width:900px; background:#fff; border-radius:8px; overflow:hidden;">${stage.innerHTML}</div>`;
+  document.getElementById("lightbox").style.display = "flex";
+}
+
 function renderRecord(rec) {
   const metaEl = document.getElementById("output-meta");
   const ansBody = document.getElementById("answer-body");
@@ -1078,6 +1223,8 @@ function renderRecord(rec) {
   metaEl.innerHTML = tags.join("");
 
   ansBody.innerHTML = renderAnswerMarkdown(rec.answer || "Boş yanıt.");
+  renderKitapBox(rec);
+
   if (window.renderMathInElement) {
     try {
       window.renderMathInElement(ansBody, {
