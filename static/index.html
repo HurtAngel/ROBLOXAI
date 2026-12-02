@@ -1,0 +1,1470 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, viewport-fit=cover" />
+<meta name="theme-color" content="#000000" />
+<title>PDF AI Çözücü</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+<style>
+  :root {
+    --bg: #060911;
+    --panel: #0d1424;
+    --panel-2: #121c31;
+    --border: #1e2d4a;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    color: inherit;
+  }
+  button { cursor: pointer; }
+
+  /* ================= LOGIN GATE (WEAROS + DESKTOP FRIENDLY) ================= */
+  #login-screen {
+    position: fixed; inset: 0; z-index: 900;
+    background: #000000;
+    display: flex; align-items: center; justify-content: center;
+    padding: 18px;
+    overflow-y: auto;
+  }
+  .login-card {
+    width: 100%; max-width: 340px;
+    background: #0b1120;
+    border: 1px solid #1e293b;
+    border-radius: 22px;
+    padding: 20px 18px;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+  }
+  .login-title { font-size: 18px; font-weight: 800; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .login-sub { font-size: 12px; color: var(--muted); margin: 0 0 14px; }
+  .pin-display {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 12px;
+    background: #050811;
+    border: 1px solid #26344f;
+    font-size: 18px;
+    letter-spacing: 3px;
+    text-align: center;
+    outline: none;
+    margin-bottom: 10px;
+  }
+  .pin-display:focus { border-color: var(--accent); }
+  .numpad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .num-btn {
+    height: 46px;
+    border-radius: 14px;
+    border: 1px solid #1f2e4a;
+    background: #131e33;
+    font-size: 18px;
+    font-weight: 700;
+    color: #fff;
+    transition: transform 0.08s, background 0.12s;
+  }
+  .num-btn:active { transform: scale(0.94); background: #1e3357; }
+  .num-btn.ok { background: linear-gradient(135deg, #0284c7, #6366f1); border: none; }
+  .num-btn.del { background: #261823; border-color: #4c1d2e; color: #fca5a5; }
+  .login-err { color: var(--red); font-size: 12px; min-height: 18px; margin-top: 4px; font-weight: 600; }
+
+  /* ================= APP SHELL ================= */
+  #app { display: none; min-height: 100dvh; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(6, 9, 17, 0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 14px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-weight: 800; font-size: 15px; letter-spacing: -0.02em;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 10px var(--accent);
+  }
+  .top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .pill-btn {
+    padding: 7px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .pill-btn.active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: var(--accent);
+    color: #e0f2fe;
+  }
+  .pill-btn.opus.active {
+    background: rgba(129, 140, 248, 0.22);
+    border-color: var(--accent-2);
+    color: #e0e7ff;
+  }
+  .pill-btn.web-on {
+    background: rgba(74, 222, 128, 0.16);
+    border-color: var(--green);
+    color: #dcfce7;
+  }
+
+  /* Watch navigation tabs (hidden on wide desktop, shown in watch/mobile mode) */
+  .watch-tabs {
+    display: none;
+    gap: 6px;
+    justify-content: center;
+    padding: 8px 10px;
+    position: sticky; top: 0; z-index: 45;
+    background: rgba(0,0,0,0.94);
+    border-bottom: 1px solid #1a2234;
+  }
+  .watch-tab {
+    flex: 1;
+    padding: 10px 6px;
+    border-radius: 999px;
+    border: 1px solid #24324d;
+    background: #0d1525;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 800;
+    text-align: center;
+  }
+  .watch-tab.active {
+    background: linear-gradient(135deg, #0284c7, #6366f1);
+    color: #fff;
+    border-color: transparent;
+  }
+
+  /* Main layout */
+  .workspace {
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    gap: 14px;
+    padding: 14px;
+    max-width: 1520px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px; gap: 8px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--accent);
+  }
+
+  /* Upload zone */
+  .upload-zone {
+    border: 1.5px dashed #2d4269;
+    border-radius: 12px;
+    padding: 14px 10px;
+    text-align: center;
+    background: rgba(15, 23, 42, 0.55);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .upload-zone.drag { border-color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+  .upload-zone input { display: none; }
+  .upload-progress {
+    display: none; margin-top: 8px;
+    background: #070c17; border-radius: 8px; overflow: hidden; height: 8px;
+  }
+  .upload-bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--green));
+    transition: width 0.12s;
+  }
+  .upload-status { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* PDF list */
+  .pdf-select-row {
+    display: flex; gap: 6px; align-items: center; margin-top: 10px;
+  }
+  .select-box, .text-input, .prompt-area {
+    width: 100%;
+    background: #070d19;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+    font-size: 14px;
+    outline: none;
+  }
+  .select-box:focus, .text-input:focus, .prompt-area:focus { border-color: var(--accent); }
+  .icon-btn {
+    min-width: 40px; height: 40px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    font-size: 16px; font-weight: 800;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .icon-btn.danger { border-color: #4c1d2e; color: var(--red); background: #201019; }
+
+  /* Page controls */
+  .stepper {
+    display: flex; align-items: center; gap: 6px; margin-bottom: 8px;
+  }
+  .stepper .icon-btn { min-width: 44px; height: 44px; font-size: 18px; }
+  .stepper .text-input { text-align: center; font-weight: 800; font-size: 16px; height: 44px; }
+
+  .crop-grid {
+    display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0;
+  }
+  .chip {
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #0a1222;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .chip.active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .preview-wrap {
+    position: relative;
+    background: #050811;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    min-height: 180px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .preview-wrap img {
+    width: 100%; height: auto; display: block;
+    cursor: zoom-in;
+    max-height: 480px;
+    object-fit: contain;
+  }
+  .preview-empty { color: var(--muted); font-size: 13px; padding: 28px 14px; text-align: center; }
+
+  /* Search inside textbook */
+  .search-results {
+    max-height: 140px; overflow-y: auto; margin-top: 6px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .search-hit {
+    text-align: left;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid #1e2d4a;
+    background: #0a1222;
+    font-size: 12px;
+  }
+  .search-hit b { color: var(--accent); }
+
+  /* Solve controls */
+  .model-row {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;
+  }
+  .model-card {
+    padding: 10px 10px;
+    border-radius: 12px;
+    border: 1.5px solid var(--border);
+    background: #0a1120;
+    text-align: left;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .model-card .m-name { font-weight: 800; font-size: 14px; display: block; }
+  .model-card .m-sub { font-size: 11px; color: var(--muted); display: block; margin-top: 2px; }
+  .model-card.active {
+    border-color: var(--accent);
+    background: rgba(56, 189, 248, 0.13);
+  }
+  .model-card.opus.active {
+    border-color: var(--accent-2);
+    background: rgba(129, 140, 248, 0.16);
+  }
+
+  .solve-btn {
+    width: 100%;
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: none;
+    background: linear-gradient(135deg, #0284c7, #6366f1);
+    color: #fff;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    box-shadow: 0 8px 26px rgba(56, 189, 248, 0.25);
+    margin-top: 10px;
+  }
+  .solve-btn:disabled { opacity: 0.55; cursor: wait; }
+  .solve-btn.quick {
+    margin-top: 8px;
+    padding: 11px;
+    font-size: 14px;
+    background: linear-gradient(135deg, #059669, #0284c7);
+  }
+
+  /* Answer / Output Area */
+  .output-meta {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    margin-bottom: 10px; font-size: 12px; color: var(--muted);
+  }
+  .badge {
+    padding: 3px 8px; border-radius: 999px;
+    background: #162238; border: 1px solid #263b5e;
+    color: #e2e8f0; font-weight: 700; font-size: 11px;
+  }
+  .badge.green { background: rgba(74, 222, 128, 0.15); border-color: #22c55e; color: #bbf7d0; }
+  .badge.purple { background: rgba(129, 140, 248, 0.18); border-color: #818cf8; color: #e0e7ff; }
+
+  .answer-body {
+    font-size: 15px;
+    line-height: 1.62;
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+  }
+  .answer-body h1, .answer-body h2, .answer-body h3 {
+    margin: 14px 0 6px; color: #fff; line-height: 1.3;
+  }
+  .answer-body h3 { font-size: 16px; color: var(--accent); }
+  .answer-body p { margin: 8px 0; }
+  .answer-body ul, .answer-body ol { padding-left: 20px; margin: 6px 0; }
+  .answer-body li { margin: 4px 0; }
+  .answer-body strong { color: #ffffff; }
+  .answer-body code {
+    background: #17233a; padding: 2px 6px; border-radius: 6px; font-size: 0.92em; color: #7dd3fc;
+  }
+  .answer-body pre {
+    background: #070d19; border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px; overflow-x: auto; font-size: 13px;
+  }
+  .answer-highlight {
+    background: linear-gradient(135deg, rgba(34,197,94,0.16), rgba(56,189,248,0.14));
+    border: 1.5px solid rgba(74, 222, 128, 0.55);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin: 0 0 12px;
+    font-size: 16px;
+    font-weight: 800;
+    color: #ecfdf5;
+  }
+
+  /* SVG Geometry Diagram Card */
+  .svg-card {
+    margin: 12px 0;
+    background: #0b1120;
+    border: 1.5px solid #253a5e;
+    border-radius: 14px;
+    padding: 8px;
+    text-align: center;
+  }
+  .svg-stage {
+    width: 100%;
+    overflow: hidden;
+    border-radius: 10px;
+    cursor: zoom-in;
+  }
+  .svg-stage svg {
+    width: 100%;
+    height: auto;
+    max-height: 360px;
+    display: block;
+    margin: 0 auto;
+  }
+  .svg-tools {
+    display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px;
+  }
+  .svg-tools button {
+    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: #131f36; font-size: 11px; font-weight: 700;
+  }
+
+  .citations-box {
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .citations-box a { color: var(--accent); text-decoration: none; display: block; margin: 3px 0; }
+
+  .spinner-box {
+    display: none; text-align: center; padding: 28px 12px;
+  }
+  .spinner {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 3px solid #1e2d4a; border-top-color: var(--accent);
+    animation: spin 0.75s linear infinite;
+    margin: 0 auto 10px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Follow-up & History */
+  .followup-row { display: flex; gap: 6px; margin-top: 12px; }
+  .history-list {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: 240px; overflow-y: auto; margin-top: 8px;
+  }
+  .hist-item {
+    text-align: left; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--border); background: #09101f;
+    font-size: 12px;
+  }
+  .hist-item:hover { border-color: var(--accent); }
+  .hist-top { display: flex; justify-content: space-between; color: var(--accent); font-weight: 700; margin-bottom: 2px; }
+  .hist-prev { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Fullscreen Lightbox (SVG & Page Zoom) */
+  #lightbox {
+    position: fixed; inset: 0; z-index: 950;
+    background: rgba(0,0,0,0.96);
+    display: none; flex-direction: column;
+    padding: 14px;
+  }
+  .lb-bar {
+    display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
+  }
+  .lb-content {
+    flex: 1; overflow: auto;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .lb-content img, .lb-content svg {
+    max-width: 100%; height: auto; border-radius: 10px;
+  }
+  .lb-zoomed img, .lb-zoomed svg { max-width: none; width: 185%; }
+
+  /* ================= RESPONSIVE / MOBILE ================= */
+  @media (max-width: 900px) {
+    .workspace { grid-template-columns: 1fr; padding: 10px; }
+  }
+
+  /* ================= WEAROS (GALAXY WATCH ULTRA 480x480 CIRCULAR) ================= */
+  body.watch-mode {
+    --bg: #000000;
+    --panel: #0a0f18;
+    --panel-2: #121b2c;
+    --border: #20304d;
+    font-size: 14px;
+  }
+  body.watch-mode .topbar { display: none; }
+  body.watch-mode .watch-tabs { display: flex; padding: 16px 26px 8px; }
+  body.watch-mode .workspace {
+    display: block;
+    /* Extra horizontal + bottom padding for circular Galaxy Watch Ultra bezel */
+    padding: 8px 18px 64px;
+    max-width: 480px;
+  }
+  body.watch-mode .card {
+    border-radius: 18px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  body.watch-mode .pane-page,
+  body.watch-mode .pane-solve,
+  body.watch-mode .pane-answer { display: none; }
+  body.watch-mode[data-wtab="page"] .pane-page { display: block; }
+  body.watch-mode[data-wtab="solve"] .pane-solve { display: block; }
+  body.watch-mode[data-wtab="answer"] .pane-answer { display: block; }
+  body.watch-mode .desktop-only { display: none !important; }
+  body.watch-mode .login-card {
+    border-radius: 28px;
+    padding: 22px 24px 36px;
+    border: none;
+    background: #000;
+  }
+  body.watch-mode .num-btn { height: 42px; font-size: 17px; border-radius: 999px; }
+  body.watch-mode .preview-wrap img { max-height: 260px; }
+  body.watch-mode .svg-stage svg { max-height: 250px; }
+  body.watch-mode .answer-highlight { font-size: 15px; padding: 9px 10px; }
+  body.watch-mode .watch-footer-tools {
+    display: flex !important; justify-content: center; gap: 8px; margin-top: 12px;
+  }
+  .watch-footer-tools { display: none; }
+</style>
+</head>
+<body data-wtab="page">
+
+<!-- ==================== LOGIN GATE ==================== -->
+<div id="login-screen">
+  <div class="login-card">
+    <h1 class="login-title">🔒 PDF AI Çözücü</h1>
+    <p class="login-sub">Giriş şifresini girin</p>
+    <input id="pin-input" class="pin-display" type="password" inputmode="numeric" autocomplete="off" placeholder="•••••••••" />
+    <div class="numpad">
+      <button class="num-btn" onclick="pinTap('1')">1</button>
+      <button class="num-btn" onclick="pinTap('2')">2</button>
+      <button class="num-btn" onclick="pinTap('3')">3</button>
+      <button class="num-btn" onclick="pinTap('4')">4</button>
+      <button class="num-btn" onclick="pinTap('5')">5</button>
+      <button class="num-btn" onclick="pinTap('6')">6</button>
+      <button class="num-btn" onclick="pinTap('7')">7</button>
+      <button class="num-btn" onclick="pinTap('8')">8</button>
+      <button class="num-btn" onclick="pinTap('9')">9</button>
+      <button class="num-btn del" onclick="pinDel()">⌫</button>
+      <button class="num-btn" onclick="pinTap('0')">0</button>
+      <button class="num-btn ok" onclick="doLogin()">✓</button>
+    </div>
+    <div id="login-err" class="login-err"></div>
+  </div>
+</div>
+
+<!-- ==================== MAIN APP ==================== -->
+<div id="app">
+  <!-- Desktop / Tablet Header -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>PDF AI Çözücü</span>
+    </div>
+    <div class="top-actions">
+      <button id="top-haiku" class="pill-btn active" onclick="setModel('claude-haiku-5-5')">⚡ Haiku 5.5</button>
+      <button id="top-opus" class="pill-btn opus" onclick="setModel('claude-opus-5-5')">🧠 Opus 5.5 (No-Reason)</button>
+      <button id="top-web" class="pill-btn" onclick="cycleWebSearch()">🌐 Web: Kapalı</button>
+      <button class="pill-btn" onclick="toggleWatchMode()">⌚ Saat Modu</button>
+      <button class="pill-btn" onclick="doLogout()">Çıkış</button>
+    </div>
+  </header>
+
+  <!-- WearOS / Watch Ultra Top Tabs -->
+  <nav class="watch-tabs">
+    <button id="wt-page" class="watch-tab active" onclick="setWatchTab('page')">📄 Sayfa</button>
+    <button id="wt-solve" class="watch-tab" onclick="setWatchTab('solve')">✨ Çöz</button>
+    <button id="wt-answer" class="watch-tab" onclick="setWatchTab('answer')">📐 Cevap</button>
+  </nav>
+
+  <main class="workspace">
+    <!-- ==================== LEFT COLUMN (PDF & PAGE SELECTOR) ==================== -->
+    <section class="col-left pane-page">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">📚 PDF Kitap / Soru Bankası</span>
+          <span id="pdf-count-badge" class="badge">0 PDF</span>
+        </div>
+
+        <label id="drop-zone" class="upload-zone">
+          <input id="pdf-file-input" type="file" accept="application/pdf,.pdf" />
+          <div style="font-weight:800; font-size:13px;">📤 Büyük PDF Yükle</div>
+          <div style="font-size:11px; color:var(--muted); margin-top:2px;">Ders kitabı / soru bankası seç veya sürükle</div>
+        </label>
+        <div id="upload-progress" class="upload-progress"><div id="upload-bar" class="upload-bar"></div></div>
+        <div id="upload-status" class="upload-status"></div>
+
+        <div class="pdf-select-row">
+          <select id="pdf-select" class="select-box" onchange="onSelectPdf()">
+            <option value="">-- PDF Seçin --</option>
+          </select>
+          <button class="icon-btn danger" title="Seçili PDF'i Sil" onclick="deleteCurrentPdf()">🗑</button>
+        </div>
+
+        <!-- Textbook Text Search (Desktop/Phone) -->
+        <div class="desktop-only" style="margin-top:8px;">
+          <div style="display:flex; gap:6px;">
+            <input id="pdf-search-input" class="text-input" placeholder="Kitap içinde kelime ara..." onkeydown="if(event.key==='Enter') searchInPdf()" />
+            <button class="icon-btn" onclick="searchInPdf()">🔍</button>
+          </div>
+          <div id="search-results" class="search-results"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">📄 Sayfa & Bölge</span>
+          <span id="page-total-badge" class="badge">- / -</span>
+        </div>
+
+        <div class="stepper">
+          <button class="icon-btn" onclick="stepPage(-1)">−</button>
+          <input id="pages-input" class="text-input" value="1" placeholder="Örn: 12 veya 12-13" onchange="refreshPreview()" />
+          <button class="icon-btn" onclick="stepPage(1)">+</button>
+        </div>
+        <div style="font-size:11px; color:var(--muted); text-align:center; margin-bottom:8px;">
+          Çoklu sayfa: <b>14,15</b> veya <b>14-16</b> (en fazla 6)
+        </div>
+
+        <!-- Question number quick input -->
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;">
+          <span style="font-size:12px; font-weight:700; color:var(--muted); white-space:nowrap;">Soru No:</span>
+          <input id="qno-input" class="text-input" placeholder="Opsiyonel (örn: 4)" style="padding:7px 10px;" />
+        </div>
+
+        <!-- Crop / Focus area -->
+        <div class="crop-grid" id="crop-chips">
+          <button class="chip active" data-crop="full" onclick="setCrop('full')">Tam</button>
+          <button class="chip" data-crop="top" onclick="setCrop('top')">Üst</button>
+          <button class="chip" data-crop="bottom" onclick="setCrop('bottom')">Alt</button>
+          <button class="chip" data-crop="left" onclick="setCrop('left')">Sol</button>
+          <button class="chip" data-crop="right" onclick="setCrop('right')">Sağ</button>
+          <button class="chip desktop-only" data-crop="tl" onclick="setCrop('tl')">Sol-Üst</button>
+          <button class="chip desktop-only" data-crop="tr" onclick="setCrop('tr')">Sağ-Üst</button>
+          <button class="chip desktop-only" data-crop="bl" onclick="setCrop('bl')">Sol-Alt</button>
+          <button class="chip desktop-only" data-crop="br" onclick="setCrop('br')">Sağ-Alt</button>
+        </div>
+
+        <!-- Page Image Preview -->
+        <div class="preview-wrap" id="preview-wrap">
+          <div class="preview-empty">PDF yükleyip sayfa seçtiğinizde görüntü burada görünür.</div>
+        </div>
+
+        <button class="solve-btn quick" onclick="runSolve(true)">⚡ Bu Sayfayı Hemen Çöz</button>
+      </div>
+    </section>
+
+    <!-- ==================== RIGHT COLUMN (SOLVER + OUTPUT) ==================== -->
+    <section class="col-right">
+      <!-- Prompt & Model Controls -->
+      <div class="card pane-solve">
+        <div class="card-head">
+          <span class="card-title">🤖 Model & Komut</span>
+          <button id="web-chip-btn" class="pill-btn" onclick="cycleWebSearch()">🌐 Web: Kapalı</button>
+        </div>
+
+        <div class="model-row">
+          <button id="card-haiku" class="model-card active" onclick="setModel('claude-haiku-5-5')">
+            <span class="m-name">⚡ Claude Haiku 5.5</span>
+            <span class="m-sub">Hızlı • Görsel + SVG</span>
+          </button>
+          <button id="card-opus" class="model-card opus" onclick="setModel('claude-opus-5-5')">
+            <span class="m-name">🧠 Claude Opus 5.5</span>
+            <span class="m-sub">reasoning: false • Güçlü</span>
+          </button>
+        </div>
+
+        <div class="crop-grid" style="margin-bottom:8px;">
+          <button class="chip" onclick="useQuickPrompt('Görseldeki soruyu çöz, cevabı en üstte ver, geometri/şekil varsa SVG çiz.')">📐 Çöz + Şekil</button>
+          <button class="chip" onclick="useQuickPrompt('Sadece doğru şıkkı ve 2-3 satırlık çok kısa çözümü yaz.')">⚡ Kısa Cevap</button>
+          <button class="chip" onclick="useQuickPrompt('Bu sayfadaki konuyu maddeler halinde net özetle.')">📝 Özetle</button>
+          <button class="chip" onclick="useQuickPrompt('Web araştırması yaparak bu soruyu/konuyu doğrula ve açıkla.', 'on')">🌐 Web Araştır</button>
+        </div>
+
+        <textarea id="prompt-input" class="prompt-area" rows="2" placeholder="Boş bırakırsan seçili sayfayı otomatik çözer... (veya özel komut yaz)"></textarea>
+
+        <div style="display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap;">
+          <label class="pill-btn" style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+            📷 Ek Fotoğraf
+            <input id="photo-input" type="file" accept="image/*" style="display:none;" onchange="onPhotoPicked(event)" />
+          </label>
+          <span id="photo-status" style="font-size:12px; color:var(--green);"></span>
+          <button id="photo-clear" class="pill-btn" style="display:none;" onclick="clearPhoto()">✕ Foto Sil</button>
+        </div>
+
+        <button id="solve-main-btn" class="solve-btn" onclick="runSolve(false)">✨ ÇÖZ / CEVABI HAZIRLA</button>
+      </div>
+
+      <!-- Output / Answer Card -->
+      <div class="card pane-answer">
+        <div class="card-head">
+          <span class="card-title">📐 Çıktı & Çizim Alanı</span>
+          <div style="display:flex; gap:6px;">
+            <button class="pill-btn" onclick="toggleHistory()">🕒 Geçmiş</button>
+            <button class="pill-btn desktop-only" onclick="copyAnswer()">📋 Kopyala</button>
+          </div>
+        </div>
+
+        <div id="spinner-box" class="spinner-box">
+          <div class="spinner"></div>
+          <div id="spinner-text" style="font-weight:700; font-size:14px;">AI sayfayı inceliyor...</div>
+          <div id="spinner-timer" style="font-size:12px; color:var(--muted); margin-top:4px;">0.0 sn</div>
+        </div>
+
+        <div id="output-meta" class="output-meta"></div>
+
+        <div id="answer-body" class="answer-body">
+          <div style="color:var(--muted); text-align:center; padding:26px 8px;">
+            Sayfa seçip <b>ÇÖZ</b> butonuna bastığında cevap ve geometri SVG çizimleri burada görünür.
+          </div>
+        </div>
+
+        <div id="citations-box" class="citations-box" style="display:none;"></div>
+
+        <!-- Follow-up bar -->
+        <div id="followup-bar" class="followup-row" style="display:none;">
+          <input id="followup-input" class="text-input" placeholder="Devam sorusu (örn: üçgeni tekrar çiz / 2. adımı aç)..." onkeydown="if(event.key==='Enter') sendFollowUp()" />
+          <button class="icon-btn" style="background:linear-gradient(135deg,#0284c7,#6366f1); border:none;" onclick="sendFollowUp()">➤</button>
+        </div>
+
+        <!-- History panel -->
+        <div id="history-panel" style="display:none; margin-top:12px; border-top:1px solid var(--border); padding-top:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:12px; font-weight:800; color:var(--muted);">SON ÇÖZÜMLER</span>
+            <button class="pill-btn" onclick="clearHistory()">Temizle</button>
+          </div>
+          <div id="history-list" class="history-list"></div>
+        </div>
+
+        <div class="watch-footer-tools">
+          <button class="pill-btn" onclick="toggleWatchMode()">🖥 Normal Mod</button>
+          <button class="pill-btn" onclick="doLogout()">Çıkış</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ==================== FULLSCREEN LIGHTBOX ==================== -->
+<div id="lightbox">
+  <div class="lb-bar">
+    <button class="pill-btn" onclick="toggleLightboxZoom()">🔍 Yakınlaştır</button>
+    <button class="pill-btn" onclick="closeLightbox()">✕ Kapat</button>
+  </div>
+  <div id="lb-content" class="lb-content"></div>
+</div>
+
+<script>
+// =============================================================================
+// STATE
+// =============================================================================
+const state = {
+  token: localStorage.getItem("pdf_ai_token") || "",
+  pdfs: [],
+  currentPdfId: localStorage.getItem("pdf_ai_last_pdf") || "",
+  crop: "full",
+  model: localStorage.getItem("pdf_ai_model") || "claude-haiku-5-5",
+  webSearch: "off", // off | auto | on
+  customImageB64: null,
+  lastRecord: null,
+  followUpHistory: [],
+  history: [],
+  solving: false,
+  timerHandle: null,
+};
+
+// Auto-detect Galaxy Watch Ultra / WearOS circular or narrow viewport
+function initWatchMode() {
+  const saved = localStorage.getItem("pdf_ai_watch_mode");
+  const autoWatch = window.innerWidth <= 480;
+  const enabled = saved === null ? autoWatch : saved === "1";
+  document.body.classList.toggle("watch-mode", enabled);
+}
+initWatchMode();
+
+function toggleWatchMode() {
+  const on = !document.body.classList.contains("watch-mode");
+  document.body.classList.toggle("watch-mode", on);
+  localStorage.setItem("pdf_ai_watch_mode", on ? "1" : "0");
+}
+
+function setWatchTab(tab) {
+  document.body.setAttribute("data-wtab", tab);
+  ["page", "solve", "answer"].forEach(t => {
+    const el = document.getElementById("wt-" + t);
+    if (el) el.classList.toggle("active", t === tab);
+  });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// =============================================================================
+// AUTHENTICATION (PIN 456456456)
+// =============================================================================
+function authHeaders(extra = {}) {
+  const h = Object.assign({}, extra);
+  if (state.token) h["X-Auth-Token"] = state.token;
+  return h;
+}
+
+function pinTap(digit) {
+  const inp = document.getElementById("pin-input");
+  inp.value += digit;
+  document.getElementById("login-err").textContent = "";
+  if (inp.value.length === 9 && inp.value === "456456456") {
+    doLogin();
+  }
+}
+function pinDel() {
+  const inp = document.getElementById("pin-input");
+  inp.value = inp.value.slice(0, -1);
+}
+document.getElementById("pin-input").addEventListener("keydown", e => {
+  if (e.key === "Enter") doLogin();
+});
+
+async function doLogin() {
+  const password = document.getElementById("pin-input").value.trim();
+  const errEl = document.getElementById("login-err");
+  if (!password) { errEl.textContent = "Şifre girin."; return; }
+  errEl.textContent = "Kontrol ediliyor...";
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.detail || "Hatalı şifre!";
+      document.getElementById("pin-input").value = "";
+      return;
+    }
+    state.token = data.token;
+    localStorage.setItem("pdf_ai_token", state.token);
+    showApp();
+  } catch (e) {
+    errEl.textContent = "Bağlantı hatası.";
+  }
+}
+
+async function doLogout() {
+  await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  state.token = "";
+  localStorage.removeItem("pdf_ai_token");
+  document.getElementById("app").style.display = "none";
+  document.getElementById("login-screen").style.display = "flex";
+  document.getElementById("pin-input").value = "";
+}
+
+async function checkInitialAuth() {
+  try {
+    const res = await fetch("/api/auth/check", { headers: authHeaders() });
+    const data = await res.json();
+    if (data.authenticated) {
+      showApp();
+      return;
+    }
+  } catch (e) {}
+  document.getElementById("login-screen").style.display = "flex";
+}
+
+function showApp() {
+  document.getElementById("login-screen").style.display = "none";
+  document.getElementById("app").style.display = "block";
+  setModel(state.model);
+  updateWebButtons();
+  loadPdfs();
+  loadHistory();
+}
+
+// =============================================================================
+// MODEL & WEB SEARCH CONTROLS
+// =============================================================================
+function setModel(modelId) {
+  state.model = modelId === "claude-opus-5-5" ? "claude-opus-5-5" : "claude-haiku-5-5";
+  localStorage.setItem("pdf_ai_model", state.model);
+  const isOpus = state.model === "claude-opus-5-5";
+  ["top-haiku", "card-haiku"].forEach(id => document.getElementById(id)?.classList.toggle("active", !isOpus));
+  ["top-opus", "card-opus"].forEach(id => document.getElementById(id)?.classList.toggle("active", isOpus));
+}
+
+function cycleWebSearch() {
+  const order = ["off", "auto", "on"];
+  const idx = (order.indexOf(state.webSearch) + 1) % order.length;
+  state.webSearch = order[idx];
+  updateWebButtons();
+}
+
+function updateWebButtons() {
+  const labels = { off: "🌐 Web: Kapalı", auto: "🌐 Web: Oto", on: "🌐 Web: Açık" };
+  ["top-web", "web-chip-btn"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = labels[state.webSearch];
+    el.classList.toggle("web-on", state.webSearch !== "off");
+  });
+}
+
+function useQuickPrompt(text, webMode) {
+  document.getElementById("prompt-input").value = text;
+  if (webMode) {
+    state.webSearch = webMode;
+    updateWebButtons();
+  }
+}
+
+// =============================================================================
+// PDF UPLOAD & LIBRARY
+// =============================================================================
+function formatBytes(b) {
+  if (!b) return "0 B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(0) + " KB";
+  return (b / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+async function loadPdfs() {
+  try {
+    const res = await fetch("/api/pdfs", { headers: authHeaders() });
+    if (res.status === 401) { doLogout(); return; }
+    const data = await res.json();
+    state.pdfs = data.pdfs || [];
+    document.getElementById("pdf-count-badge").textContent = `${state.pdfs.length} PDF`;
+    const sel = document.getElementById("pdf-select");
+    sel.innerHTML = `<option value="">-- PDF Seçin --</option>` + state.pdfs.map(p =>
+      `<option value="${p.id}">${escapeHtml(p.filename)} (${p.page_count} syf • ${formatBytes(p.size_bytes)})</option>`
+    ).join("");
+
+    if (state.currentPdfId && state.pdfs.some(p => p.id === state.currentPdfId)) {
+      sel.value = state.currentPdfId;
+    } else if (state.pdfs.length > 0) {
+      state.currentPdfId = state.pdfs[0].id;
+      sel.value = state.currentPdfId;
+    } else {
+      state.currentPdfId = "";
+    }
+    onSelectPdf();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function getCurrentPdf() {
+  return state.pdfs.find(p => p.id === state.currentPdfId) || null;
+}
+
+function onSelectPdf() {
+  const sel = document.getElementById("pdf-select");
+  state.currentPdfId = sel.value;
+  if (state.currentPdfId) localStorage.setItem("pdf_ai_last_pdf", state.currentPdfId);
+  const pdf = getCurrentPdf();
+  const badge = document.getElementById("page-total-badge");
+  if (!pdf) {
+    badge.textContent = "- / -";
+    document.getElementById("preview-wrap").innerHTML = `<div class="preview-empty">PDF yükleyip sayfa seçin.</div>`;
+    return;
+  }
+  const pagesEl = document.getElementById("pages-input");
+  const firstNum = parseFirstPage(pagesEl.value);
+  if (firstNum < 1 || firstNum > pdf.page_count) pagesEl.value = "1";
+  refreshPreview();
+}
+
+function parseFirstPage(spec) {
+  const m = String(spec || "").match(/\d+/);
+  return m ? parseInt(m[0], 10) : 1;
+}
+
+function stepPage(delta) {
+  const pdf = getCurrentPdf();
+  const pagesEl = document.getElementById("pages-input");
+  let cur = parseFirstPage(pagesEl.value) + delta;
+  if (cur < 1) cur = 1;
+  if (pdf && cur > pdf.page_count) cur = pdf.page_count;
+  pagesEl.value = String(cur);
+  refreshPreview();
+}
+
+function setCrop(crop) {
+  state.crop = crop;
+  document.querySelectorAll("#crop-chips .chip").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.crop === crop);
+  });
+  refreshPreview();
+}
+
+function refreshPreview() {
+  const pdf = getCurrentPdf();
+  const wrap = document.getElementById("preview-wrap");
+  if (!pdf) return;
+  let p = parseFirstPage(document.getElementById("pages-input").value);
+  p = Math.max(1, Math.min(pdf.page_count, p));
+  document.getElementById("page-total-badge").textContent = `${p} / ${pdf.page_count}`;
+  const dpi = document.body.classList.contains("watch-mode") ? 110 : 145;
+  const url = `/api/pdfs/${pdf.id}/page/${p}?dpi=${dpi}&crop=${encodeURIComponent(state.crop)}&token=${encodeURIComponent(state.token)}`;
+  wrap.innerHTML = `<img src="${url}" alt="Sayfa ${p}" onclick="openLightboxImg('${url}')" />`;
+}
+
+// Drag & drop + XHR upload with progress bar for huge textbooks
+const dropZone = document.getElementById("drop-zone");
+const fileInput = document.getElementById("pdf-file-input");
+
+dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("drag"); });
+dropZone.addEventListener("dragleave", () => dropZone.classList.remove("drag"));
+dropZone.addEventListener("drop", e => {
+  e.preventDefault(); dropZone.classList.remove("drag");
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) uploadPdfFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener("change", e => {
+  if (e.target.files && e.target.files[0]) uploadPdfFile(e.target.files[0]);
+  e.target.value = "";
+});
+
+function uploadPdfFile(file) {
+  const prog = document.getElementById("upload-progress");
+  const bar = document.getElementById("upload-bar");
+  const status = document.getElementById("upload-status");
+  prog.style.display = "block";
+  bar.style.width = "2%";
+  status.textContent = `Yükleniyor: ${file.name} (${formatBytes(file.size)})...`;
+
+  const fd = new FormData();
+  fd.append("file", file);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/pdfs/upload");
+  if (state.token) xhr.setRequestHeader("X-Auth-Token", state.token);
+
+  xhr.upload.onprogress = ev => {
+    if (ev.lengthComputable) {
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      bar.style.width = pct + "%";
+      status.textContent = `Yükleniyor %${pct} (${formatBytes(ev.loaded)} / ${formatBytes(ev.total)})`;
+    }
+  };
+  xhr.onload = () => {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      const entry = JSON.parse(xhr.responseText);
+      bar.style.width = "100%";
+      status.textContent = `✅ Yüklendi: ${entry.filename} (${entry.page_count} sayfa)`;
+      state.currentPdfId = entry.id;
+      localStorage.setItem("pdf_ai_last_pdf", entry.id);
+      document.getElementById("pages-input").value = "1";
+      loadPdfs();
+      setTimeout(() => { prog.style.display = "none"; }, 2000);
+    } else {
+      let msg = "Yükleme başarısız.";
+      try { msg = JSON.parse(xhr.responseText).detail || msg; } catch (e) {}
+      status.textContent = "❌ " + msg;
+      prog.style.display = "none";
+    }
+  };
+  xhr.onerror = () => {
+    status.textContent = "❌ Ağ hatası oluştu.";
+    prog.style.display = "none";
+  };
+  xhr.send(fd);
+}
+
+async function deleteCurrentPdf() {
+  const pdf = getCurrentPdf();
+  if (!pdf) return;
+  if (!confirm(`"${pdf.filename}" silinsin mi?`)) return;
+  await fetch(`/api/pdfs/${pdf.id}`, { method: "DELETE", headers: authHeaders() });
+  state.currentPdfId = "";
+  loadPdfs();
+}
+
+async function searchInPdf() {
+  const pdf = getCurrentPdf();
+  const q = document.getElementById("pdf-search-input").value.trim();
+  const box = document.getElementById("search-results");
+  if (!pdf || q.length < 2) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div style="font-size:12px; color:var(--muted);">Aranıyor...</div>`;
+  try {
+    const res = await fetch(`/api/pdfs/${pdf.id}/search?q=${encodeURIComponent(q)}`, { headers: authHeaders() });
+    const data = await res.json();
+    const hits = data.matches || [];
+    if (!hits.length) {
+      box.innerHTML = `<div style="font-size:12px; color:var(--muted);">Sonuç bulunamadı (taranmış görsel PDF olabilir).</div>`;
+      return;
+    }
+    box.innerHTML = hits.map(h =>
+      `<button class="search-hit" onclick="jumpToPage(${h.page})"><b>Syf ${h.page}:</b> ${escapeHtml(h.snippet)}</button>`
+    ).join("");
+  } catch (e) {
+    box.innerHTML = `<div style="font-size:12px; color:var(--red);">Arama hatası.</div>`;
+  }
+}
+
+function jumpToPage(p) {
+  document.getElementById("pages-input").value = String(p);
+  refreshPreview();
+}
+
+// =============================================================================
+// OPTIONAL DIRECT PHOTO ATTACHMENT
+// =============================================================================
+function onPhotoPicked(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    state.customImageB64 = reader.result;
+    document.getElementById("photo-status").textContent = `✓ ${file.name}`;
+    document.getElementById("photo-clear").style.display = "inline-block";
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearPhoto() {
+  state.customImageB64 = null;
+  document.getElementById("photo-input").value = "";
+  document.getElementById("photo-status").textContent = "";
+  document.getElementById("photo-clear").style.display = "none";
+}
+
+// =============================================================================
+// AI SOLVE EXECUTION
+// =============================================================================
+async function runSolve(quickFromPage = false, isFollowUp = false, followUpText = "") {
+  if (state.solving) return;
+  const pdf = getCurrentPdf();
+  const pages = document.getElementById("pages-input").value.trim() || "1";
+  const qno = document.getElementById("qno-input").value.trim();
+  const prompt = isFollowUp ? followUpText : document.getElementById("prompt-input").value.trim();
+
+  if (!pdf && !state.customImageB64 && !prompt) {
+    alert("Lütfen bir PDF yükleyin, fotoğraf ekleyin veya soru yazın.");
+    return;
+  }
+
+  state.solving = true;
+  if (!isFollowUp) state.followUpHistory = [];
+
+  if (document.body.classList.contains("watch-mode")) {
+    setWatchTab("answer");
+  }
+
+  const mainBtn = document.getElementById("solve-main-btn");
+  mainBtn.disabled = true;
+
+  const spinBox = document.getElementById("spinner-box");
+  const spinTxt = document.getElementById("spinner-text");
+  const spinTimer = document.getElementById("spinner-timer");
+  const ansBody = document.getElementById("answer-body");
+  const metaEl = document.getElementById("output-meta");
+  const citEl = document.getElementById("citations-box");
+
+  spinBox.style.display = "block";
+  const modelLabel = state.model === "claude-opus-5-5" ? "Opus 5.5 (reasoning: false)" : "Haiku 5.5";
+  spinTxt.textContent = `${modelLabel} görseli analiz ediyor...`;
+  ansBody.style.opacity = "0.35";
+  citEl.style.display = "none";
+
+  const startMs = Date.now();
+  clearInterval(state.timerHandle);
+  state.timerHandle = setInterval(() => {
+    spinTimer.textContent = ((Date.now() - startMs) / 1000).toFixed(1) + " sn";
+  }, 150);
+
+  try {
+    const body = {
+      pdf_id: pdf ? pdf.id : null,
+      pages: pages,
+      crop: state.crop,
+      question_no: qno,
+      prompt: quickFromPage && !prompt ? "" : prompt,
+      model: state.model,
+      web_search: state.webSearch,
+      custom_image_b64: state.customImageB64,
+      follow_up_history: isFollowUp ? state.followUpHistory : [],
+    };
+
+    const res = await fetch("/api/solve", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || `Hata (${res.status})`);
+    }
+
+    state.lastRecord = data;
+    state.followUpHistory.push({ role: "user", content: prompt || `Sayfa ${pages} çözümü` });
+    state.followUpHistory.push({ role: "assistant", content: data.answer || "" });
+    renderRecord(data);
+    loadHistory();
+  } catch (err) {
+    metaEl.innerHTML = `<span class="badge" style="color:var(--red); border-color:var(--red);">Hata</span>`;
+    ansBody.innerHTML = `<div style="color:var(--red); font-weight:700; padding:12px;">❌ ${escapeHtml(err.message)}</div>`;
+  } finally {
+    state.solving = false;
+    mainBtn.disabled = false;
+    clearInterval(state.timerHandle);
+    spinBox.style.display = "none";
+    ansBody.style.opacity = "1";
+  }
+}
+
+function sendFollowUp() {
+  const inp = document.getElementById("followup-input");
+  const txt = inp.value.trim();
+  if (!txt) return;
+  inp.value = "";
+  runSolve(false, true, txt);
+}
+
+// =============================================================================
+// SAFE MARKDOWN + INLINE SVG GEOMETRY + KATEX RENDERER
+// =============================================================================
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function sanitizeSvg(rawSvg) {
+  let s = rawSvg.trim();
+  // Remove any script tags or inline event handlers
+  s = s.replace(/<script[\s\S]*?<\/script>/gi, "");
+  s = s.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  s = s.replace(/javascript:/gi, "");
+  if (!/viewBox=/i.test(s)) {
+    s = s.replace(/<svg\b/i, '<svg viewBox="0 0 360 280"');
+  }
+  return s;
+}
+
+let _svgStore = [];
+
+function renderAnswerMarkdown(rawText) {
+  _svgStore = [];
+  let text = String(rawText || "");
+
+  // 1. Extract fenced ```svg ... ``` blocks first
+  text = text.replace(/```svg\s*([\s\S]*?)```/gi, (_, inner) => {
+    const m = inner.match(/<svg[\s\S]*?<\/svg>/i);
+    if (!m) return "";
+    const idx = _svgStore.length;
+    _svgStore.push(sanitizeSvg(m[0]));
+    return `\n\n@@SVG_BLOCK_${idx}@@\n\n`;
+  });
+
+  // 2. Extract any raw standalone <svg ...>...</svg> blocks
+  text = text.replace(/<svg\b[\s\S]*?<\/svg>/gi, match => {
+    const idx = _svgStore.length;
+    _svgStore.push(sanitizeSvg(match));
+    return `\n\n@@SVG_BLOCK_${idx}@@\n\n`;
+  });
+
+  // 3. Extract regular fenced code blocks
+  const codeBlocks = [];
+  text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${escapeHtml(code.trim())}</code></pre>`);
+    return `\n\n@@CODE_BLOCK_${idx}@@\n\n`;
+  });
+
+  // 4. Highlight top answer line if starts with ✅ or CEVAP:
+  const lines = text.split("\n");
+  let outHtml = [];
+  let inList = false;
+
+  const formatInline = str => {
+    let s = escapeHtml(str);
+    s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    return s;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      continue;
+    }
+    if (/^@@SVG_BLOCK_\d+@@$/.test(line) || /^@@CODE_BLOCK_\d+@@$/.test(line)) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(line);
+      continue;
+    }
+    if (i < 4 && (line.includes("✅") || /^\*\*CEVAP/i.test(line) || /^CEVAP\s*:/i.test(line))) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<div class="answer-highlight">${formatInline(line)}</div>`);
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<h3>${formatInline(line.slice(4))}</h3>`);
+    } else if (line.startsWith("## ")) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<h2>${formatInline(line.slice(3))}</h2>`);
+    } else if (line.startsWith("# ")) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<h1>${formatInline(line.slice(2))}</h1>`);
+    } else if (/^[-*•]\s+/.test(line)) {
+      if (!inList) { outHtml.push("<ul>"); inList = true; }
+      outHtml.push(`<li>${formatInline(line.replace(/^[-*•]\s+/, ""))}</li>`);
+    } else if (/^\d+[.)]\s+/.test(line)) {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<p>${formatInline(line)}</p>`);
+    } else {
+      if (inList) { outHtml.push("</ul>"); inList = false; }
+      outHtml.push(`<p>${formatInline(line)}</p>`);
+    }
+  }
+  if (inList) outHtml.push("</ul>");
+
+  let finalHtml = outHtml.join("\n");
+
+  // Re-insert SVG blocks with zoom + download controls
+  _svgStore.forEach((svgCode, idx) => {
+    const card = `
+      <div class="svg-card">
+        <div class="svg-stage" onclick="openLightboxSvg(${idx})">${svgCode}</div>
+        <div class="svg-tools">
+          <button onclick="openLightboxSvg(${idx})">🔍 Büyüt</button>
+          <button onclick="downloadSvg(${idx})">⬇ SVG</button>
+        </div>
+      </div>`;
+    finalHtml = finalHtml.replace(`@@SVG_BLOCK_${idx}@@`, card);
+  });
+
+  codeBlocks.forEach((blk, idx) => {
+    finalHtml = finalHtml.replace(`@@CODE_BLOCK_${idx}@@`, blk);
+  });
+
+  return finalHtml;
+}
+
+function renderRecord(rec) {
+  const metaEl = document.getElementById("output-meta");
+  const ansBody = document.getElementById("answer-body");
+  const citEl = document.getElementById("citations-box");
+
+  const badges = [];
+  badges.push(`<span class="badge ${rec.model === 'claude-opus-5-5' ? 'purple' : ''}">${rec.model}</span>`);
+  if (rec.reasoning_disabled) badges.push(`<span class="badge">reasoning: false</span>`);
+  if (rec.pages && rec.pages.length) badges.push(`<span class="badge">Syf ${rec.pages.join(",")}</span>`);
+  if (rec.question_no) badges.push(`<span class="badge">Soru ${escapeHtml(rec.question_no)}</span>`);
+  if (rec.web_search && rec.web_search !== "off") badges.push(`<span class="badge green">Web: ${rec.web_search}</span>`);
+  if (rec.elapsed) badges.push(`<span class="badge">${rec.elapsed}s</span>`);
+  metaEl.innerHTML = badges.join("");
+
+  ansBody.innerHTML = renderAnswerMarkdown(rec.answer || "Boş yanıt döndü.");
+
+  // Render KaTeX math expressions if loaded
+  if (window.renderMathInElement) {
+    try {
+      window.renderMathInElement(ansBody, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false },
+          { left: "\\(", right: "\\)", display: false },
+          { left: "\\[", right: "\\]", display: true },
+        ],
+        throwOnError: false,
+      });
+    } catch (e) {}
+  }
+
+  // Citations
+  const cits = rec.citations || [];
+  if (cits.length) {
+    citEl.style.display = "block";
+    citEl.innerHTML = `<b>🌐 Web Kaynakları:</b>` + cits.map(c =>
+      `<a href="${escapeHtml(c.url || '#')}" target="_blank" rel="noopener">• ${escapeHtml(c.title || c.url || 'Kaynak')}</a>`
+    ).join("");
+  } else {
+    citEl.style.display = "none";
+  }
+
+  document.getElementById("followup-bar").style.display = "flex";
+}
+
+function copyAnswer() {
+  if (!state.lastRecord || !state.lastRecord.answer) return;
+  navigator.clipboard?.writeText(state.lastRecord.answer);
+}
+
+function downloadSvg(idx) {
+  const svg = _svgStore[idx];
+  if (!svg) return;
+  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `geometri_cizim_${idx + 1}.svg`;
+  a.click();
+}
+
+// =============================================================================
+// LIGHTBOX (TAP-TO-ZOOM FOR WEAROS & DESKTOP)
+// =============================================================================
+function openLightboxImg(url) {
+  const lb = document.getElementById("lightbox");
+  const ct = document.getElementById("lb-content");
+  ct.classList.remove("lb-zoomed");
+  ct.innerHTML = `<img src="${url}" />`;
+  lb.style.display = "flex";
+}
+function openLightboxSvg(idx) {
+  const svg = _svgStore[idx];
+  if (!svg) return;
+  const lb = document.getElementById("lightbox");
+  const ct = document.getElementById("lb-content");
+  ct.classList.remove("lb-zoomed");
+  ct.innerHTML = svg;
+  lb.style.display = "flex";
+}
+function toggleLightboxZoom() {
+  document.getElementById("lb-content").classList.toggle("lb-zoomed");
+}
+function closeLightbox() {
+  document.getElementById("lightbox").style.display = "none";
+}
+
+// =============================================================================
+// HISTORY
+// =============================================================================
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/history", { headers: authHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.history = data.history || [];
+    const list = document.getElementById("history-list");
+    if (!state.history.length) {
+      list.innerHTML = `<div style="font-size:12px; color:var(--muted);">Henüz kayıt yok.</div>`;
+      return;
+    }
+    list.innerHTML = state.history.map((h, i) => `
+      <button class="hist-item" onclick="openHistoryItem(${i})">
+        <div class="hist-top">
+          <span>${escapeHtml(h.pdf_name || 'Soru')} ${h.pages?.length ? '• Syf ' + h.pages.join(',') : ''}</span>
+          <span>${escapeHtml(h.created_at || '')}</span>
+        </div>
+        <div class="hist-prev">${escapeHtml((h.answer || '').replace(/<svg[\s\S]*?<\/svg>/gi, '[SVG Çizim]').slice(0, 90))}</div>
+      </button>
+    `).join("");
+  } catch (e) {}
+}
+
+function toggleHistory() {
+  const p = document.getElementById("history-panel");
+  p.style.display = p.style.display === "none" ? "block" : "none";
+}
+
+function openHistoryItem(idx) {
+  const rec = state.history[idx];
+  if (!rec) return;
+  state.lastRecord = rec;
+  renderRecord(rec);
+  document.getElementById("history-panel").style.display = "none";
+}
+
+async function clearHistory() {
+  await fetch("/api/history", { method: "DELETE", headers: authHeaders() });
+  loadHistory();
+}
+
+// Boot
+checkInitialAuth();
+</script>
+</body>
+</html>

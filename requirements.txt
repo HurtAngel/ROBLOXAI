@@ -2,4 +2,5 @@ fastapi
 uvicorn
 httpx
 pydantic
-duckduckgo-search
+python-multipart
+pymupdf
