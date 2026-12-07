@@ -522,7 +522,10 @@
           <div class="preview-empty">Sayfa önizlemesi burada görünür.</div>
         </div>
 
-        <button class="btn-secondary" onclick="runSolve(true)">Bu Sayfayı Çöz</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn-secondary" style="flex:1;" onclick="runSolve(true)">Bu Sayfayı Çöz</button>
+          <button class="btn-primary" id="solve-full-pdf-btn" style="flex:1;" onclick="runSolveFullPdf()">Tüm PDF'i Çöz (İndir)</button>
+        </div>
       </div>
     </section>
 
@@ -948,6 +951,80 @@ function clearPhoto() {
   document.getElementById("photo-input").value = "";
   document.getElementById("photo-status").textContent = "";
   document.getElementById("photo-clear").style.display = "none";
+}
+
+async function runSolveFullPdf() {
+  if (state.solving) return;
+  const pdf = getCurrentPdf();
+  if (!pdf) {
+    alert("Önce bir PDF seçin veya yükleyin.");
+    return;
+  }
+  const btn = document.getElementById("solve-full-pdf-btn");
+  const ansBox = document.getElementById("answer-box");
+  const metaBox = document.getElementById("answer-meta");
+  const prompt = document.getElementById("prompt-input").value.trim();
+
+  state.solving = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "PDF Çözülüyor...";
+  }
+  if (ansBox) {
+    ansBox.innerHTML = `<div class="answer-empty">Tüm PDF (en fazla 10 sayfa) çözülüyor ve sayfalar işaretleniyor... Lütfen bekleyin.</div>`;
+  }
+  if (metaBox) metaBox.innerHTML = "";
+
+  try {
+    const res = await fetch("/api/solve-pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pdf_id: pdf.id,
+        pages: "all",
+        model: state.model,
+        web_search: state.webSearch,
+        prompt,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "PDF çözülemedi.");
+    }
+    const dlUrl = `${data.download_url}?name=${encodeURIComponent(data.filename || "cozumlu.pdf")}`;
+    if (metaBox) {
+      metaBox.innerHTML = `<span class="tag ok">${data.pages_solved.length} Sayfa</span><span class="tag">${data.total_annotations} İşaret</span><span class="tag mono">${data.elapsed}s</span>`;
+    }
+    if (ansBox) {
+      const summaryLines = (data.page_results || []).map(
+        (r) => `<div style="margin-bottom:6px;"><strong>Sayfa ${r.page}:</strong> ${r.annotations_drawn} işaret eklendi</div>`
+      ).join("");
+      ansBox.innerHTML = `
+        <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:rgba(74,222,128,0.08); margin-bottom:12px;">
+          <div style="font-weight:700; margin-bottom:8px;">Çözümlü ve İşaretli PDF Hazır!</div>
+          <a href="${dlUrl}" download="${escapeHtml(data.filename || 'cozumlu.pdf')}" class="btn-primary" style="display:inline-block; text-decoration:none; padding:8px 14px; border-radius:8px;">İşaretli PDF'i İndir (${escapeHtml(data.filename || 'cozumlu.pdf')})</a>
+        </div>
+        ${summaryLines}
+      `;
+    }
+    // Trigger automatic download
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = data.filename || "cozumlu.pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    if (ansBox) {
+      ansBox.innerHTML = `<div class="answer-empty" style="color:#f87171;">Hata: ${escapeHtml(err.message || String(err))}</div>`;
+    }
+  } finally {
+    state.solving = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Tüm PDF'i Çöz (İndir)";
+    }
+  }
 }
 
 async function runSolve(quickFromPage = false, isFollowUp = false, followUpText = "") {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 # PDF AI Vision Solver (WearOS + Desktop)
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -56,8 +57,10 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 _META_LOCK = threading.Lock()
 _HISTORY_LOCK = threading.Lock()
-_MAX_PAGES_PER_SOLVE = 6
+_MAX_PAGES_PER_SOLVE = 10
 _MAX_CACHE_FILES = 180
+SOLVED_DIR = STORAGE_DIR / "solved"
+SOLVED_DIR.mkdir(parents=True, exist_ok=True)
 
 SOLVER_SYSTEM_PROMPT = """Sen ultra-kısa ve net bir sınav/ders çözüm asistanısın.
 Görevin (%99): Seçilen PDF sayfa görüntüsündeki (veya fotoğraftaki) HER sorunun DOĞRUDAN CEVABINI en üste yazmak, altına sadece kağıda yazılacak 1-2 satır ana işlemi koymak ve sayfa üzeri notları üretmek.
@@ -669,6 +672,259 @@ async def clear_history():
     with _HISTORY_LOCK:
         HISTORY_FILE.write_text("[]", encoding="utf-8")
     return {"ok": True}
+
+
+class SolvePdfRequest(BaseModel):
+    pdf_id: str
+    pages: str = "all"
+    model: str = "claude-haiku-5-5"
+    web_search: str = "off"
+    prompt: str = ""
+
+
+def _extract_kitap_annotations(answer: str) -> list[dict[str, Any]]:
+    if not answer:
+        return []
+    m = re.search(r"```kitap\s*([\s\S]*?)```", answer, re.IGNORECASE)
+    if not m:
+        return []
+    raw = m.group(1).strip()
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("annotations"), list):
+            return [a for a in data["annotations"] if isinstance(a, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _kitap_color(name: str) -> tuple[float, float, float]:
+    c = (name or "blue").strip().lower()
+    if c == "red":
+        return (0.86, 0.12, 0.12)
+    if c == "green":
+        return (0.06, 0.58, 0.24)
+    return (0.08, 0.32, 0.86)
+
+
+def _annotate_pdf_page(page: fitz.Page, annotations: list[dict[str, Any]]) -> int:
+    rect = page.rect
+    w, h = float(rect.width), float(rect.height)
+    if w <= 0 or h <= 0:
+        return 0
+    count = 0
+    for ann in annotations:
+        atype = (ann.get("type") or "").strip().lower()
+        col = _kitap_color(str(ann.get("color") or "blue"))
+        try:
+            if atype == "line":
+                x1 = max(0.0, min(100.0, float(ann.get("x1", 0)))) / 100.0 * w
+                y1 = max(0.0, min(100.0, float(ann.get("y1", 0)))) / 100.0 * h
+                x2 = max(0.0, min(100.0, float(ann.get("x2", 0)))) / 100.0 * w
+                y2 = max(0.0, min(100.0, float(ann.get("y2", 0)))) / 100.0 * h
+                dashed = bool(ann.get("dashed", False))
+                page.draw_line(
+                    fitz.Point(x1, y1),
+                    fitz.Point(x2, y2),
+                    color=col,
+                    width=1.8,
+                    dashes="[4 3]" if dashed else None,
+                )
+                label = str(ann.get("label") or "").strip()
+                if label:
+                    mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+                    page.insert_text(fitz.Point(mx + 3, my - 3), label, fontsize=10, color=col)
+                count += 1
+            elif atype == "circle":
+                cx = max(0.0, min(100.0, float(ann.get("x", 0)))) / 100.0 * w
+                cy = max(0.0, min(100.0, float(ann.get("y", 0)))) / 100.0 * h
+                r_pct = max(0.8, min(12.0, float(ann.get("r", 2.2))))
+                radius = r_pct / 100.0 * min(w, h)
+                page.draw_circle(fitz.Point(cx, cy), radius, color=col, width=2.2)
+                count += 1
+            elif atype == "text":
+                txt = str(ann.get("text") or "").strip()
+                if not txt:
+                    continue
+                px = max(1.0, min(95.0, float(ann.get("x", 5)))) / 100.0 * w
+                py = max(2.0, min(97.0, float(ann.get("y", 5)))) / 100.0 * h
+                fontsize = max(8.5, min(12.0, w * 0.017))
+                box_w = max(80.0, w - px - 12.0)
+                box_rect = fitz.Rect(px, max(4.0, py - fontsize), px + box_w, min(h - 4.0, py + fontsize * 2.8))
+                # Subtle white backing for legibility over faint lines
+                bg_w = min(box_w, max(40.0, len(txt) * fontsize * 0.56 + 8.0))
+                bg_rect = fitz.Rect(px - 2.0, max(2.0, py - fontsize - 1.0), px + bg_w, min(h - 2.0, py + 4.0))
+                page.draw_rect(bg_rect, color=None, fill=(1.0, 1.0, 1.0), fill_opacity=0.82)
+                if hasattr(page, "insert_htmlbox"):
+                    hex_col = "#{:02x}{:02x}{:02x}".format(int(col[0] * 255), int(col[1] * 255), int(col[2] * 255))
+                    safe_txt = (
+                        txt.replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                    )
+                    html = f'<div style="font-family:sans-serif;font-size:{fontsize:.1f}pt;font-weight:bold;color:{hex_col};line-height:1.15;">{safe_txt}</div>'
+                    page.insert_htmlbox(box_rect, html)
+                else:
+                    page.insert_text(fitz.Point(px, py), txt, fontsize=fontsize, color=col)
+                count += 1
+        except Exception:
+            continue
+    return count
+
+
+async def _solve_single_page_for_pdf(
+    sem: asyncio.Semaphore,
+    meta: dict[str, Any],
+    page_num: int,
+    model: str,
+    web_search: str,
+    user_prompt: str,
+) -> dict[str, Any]:
+    async with sem:
+        jpg = render_pdf_page_jpeg(
+            meta["id"],
+            page_num,
+            dpi=190,
+            crop="full",
+            max_edge=1568,
+            quality=88,
+        )
+        b64 = base64.b64encode(jpg).decode("ascii")
+        hint = extract_page_text_hint(meta["id"], page_num, crop="full")
+
+        prompt_parts = [
+            f"Kaynak PDF: {meta['filename']} | Sayfa: {page_num}/{meta['page_count']}",
+            "Bu sayfadaki TÜM soruları çöz. Her sorunun cevabını en üste yaz, kısa çözümünü ekle ve sayfa üzerindeki boş alanlara + doğru şıkların üstüne gelecek şekilde ```kitap ... ``` JSON anotasyonlarını eksiksiz üret.",
+        ]
+        if user_prompt:
+            prompt_parts.append(f"KULLANICI KOMUTU:\n{user_prompt}")
+        if hint:
+            prompt_parts.append(f"\n---\n(Yardımcı metin ipucu):\n{hint[:1500]}")
+
+        messages = [
+            {"role": "system", "content": SOLVER_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "\n\n".join(prompt_parts)},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"},
+                    },
+                ],
+            },
+        ]
+
+        venice_parameters: dict[str, Any] = {
+            "include_venice_system_prompt": False,
+            "enable_web_search": web_search,
+        }
+        if web_search in ("auto", "on"):
+            venice_parameters["enable_web_citations"] = True
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_completion_tokens": 4096,
+            "temperature": 0.2,
+            "venice_parameters": venice_parameters,
+        }
+        if model == "claude-opus-5-5":
+            payload["reasoning"] = {"enabled": False}
+            payload["venice_parameters"]["disable_thinking"] = True
+            payload["venice_parameters"]["strip_thinking_response"] = True
+
+        data = await _call_venice(payload)
+        choices = data.get("choices") or []
+        answer = ""
+        if choices:
+            answer = (choices[0].get("message") or {}).get("content") or ""
+        annotations = _extract_kitap_annotations(answer)
+        return {
+            "page": page_num,
+            "answer": answer,
+            "annotations": annotations,
+        }
+
+
+@app.post("/api/solve-pdf", dependencies=[Depends(require_auth)])
+async def solve_pdf_full(req: SolvePdfRequest):
+    t0 = time.time()
+    meta = _get_pdf_meta(req.pdf_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Seçilen PDF bulunamadı.")
+
+    model = req.model if req.model in ALLOWED_MODELS else "claude-haiku-5-5"
+    web_search = req.web_search if req.web_search in ("off", "auto", "on") else "off"
+
+    pages_spec = (req.pages or "").strip().lower()
+    if pages_spec in ("", "all", "tumu", "tümü"):
+        selected_pages = list(range(1, min(meta["page_count"], _MAX_PAGES_PER_SOLVE) + 1))
+    else:
+        selected_pages = parse_pages_spec(req.pages, meta["page_count"])
+
+    if not selected_pages:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Geçerli sayfa numarası girin (1 - {meta['page_count']}).",
+        )
+
+    sem = asyncio.Semaphore(3)
+    tasks = [
+        _solve_single_page_for_pdf(sem, meta, p, model, web_search, req.prompt.strip())
+        for p in selected_pages
+    ]
+    page_results = await asyncio.gather(*tasks)
+
+    pdf_path = STORAGE_DIR / f"{meta['id']}.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="PDF dosyası bulunamadı.")
+
+    out_filename = f"solved_{meta['id']}_{uuid.uuid4().hex[:8]}.pdf"
+    out_path = SOLVED_DIR / out_filename
+
+    total_annotations = 0
+    with fitz.open(pdf_path) as doc:
+        for res in page_results:
+            p_idx = res["page"] - 1
+            if 0 <= p_idx < len(doc):
+                drawn = _annotate_pdf_page(doc[p_idx], res["annotations"])
+                res["annotations_drawn"] = drawn
+                total_annotations += drawn
+        doc.save(out_path, garbage=3, deflate=True)
+
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "ok": True,
+        "download_url": f"/api/solved-pdfs/{out_filename}",
+        "filename": f"cozumlu_{meta['filename']}",
+        "pages_solved": selected_pages,
+        "total_annotations": total_annotations,
+        "elapsed": elapsed,
+        "page_results": [
+            {
+                "page": r["page"],
+                "annotations_count": len(r["annotations"]),
+                "annotations_drawn": r.get("annotations_drawn", 0),
+                "answer": r["answer"],
+            }
+            for r in page_results
+        ],
+    }
+
+
+@app.get("/api/solved-pdfs/{filename}", dependencies=[Depends(require_auth)])
+async def download_solved_pdf(filename: str, name: Optional[str] = Query(default=None)):
+    safe_name = Path(filename).name
+    if not safe_name.endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Geçersiz dosya adı.")
+    file_path = SOLVED_DIR / safe_name
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Çözümlü PDF bulunamadı.")
+    dl_name = Path(name).name if name else safe_name
+    if not dl_name.lower().endswith(".pdf"):
+        dl_name += ".pdf"
+    return FileResponse(file_path, media_type="application/pdf", filename=dl_name)
 
 
 # ==============================================================================
