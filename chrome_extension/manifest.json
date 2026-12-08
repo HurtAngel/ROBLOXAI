@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "PDF AI Ödev Çözücü — Sekme Üstü",
+  "version": "1.0.0",
+  "description": "Aktif tarayıcı sekmesini analiz eder ve çözümleri doğrudan sayfanın üzerine çizer/yazar.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sekmeyi Çöz & Üstüne Yaz"
+  }
+}

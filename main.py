@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -653,6 +655,7 @@ async def solve(req: SolveRequest):
         "usage": usage,
         "citations": citations,
         "answer": answer,
+        "annotations": _extract_kitap_annotations(answer),
     }
     _append_history(record)
     return record
@@ -1113,6 +1116,23 @@ async def download_solved_pdf(filename: str, name: Optional[str] = Query(default
     if not dl_name.lower().endswith(".pdf"):
         dl_name += ".pdf"
     return FileResponse(file_path, media_type="application/pdf", filename=dl_name)
+
+
+@app.get("/api/extension.zip", dependencies=[Depends(require_auth)])
+async def download_extension_zip():
+    ext_dir = BASE_DIR / "chrome_extension"
+    if not ext_dir.exists():
+        raise HTTPException(status_code=404, detail="Eklenti klasörü bulunamadı.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(ext_dir.rglob("*")):
+            if file_path.is_file():
+                zf.write(file_path, arcname=f"pdf-ai-eklenti/{file_path.relative_to(ext_dir)}")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="pdf-ai-chrome-eklenti.zip"'},
+    )
 
 
 # ==============================================================================

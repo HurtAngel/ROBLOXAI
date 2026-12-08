@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>PDF AI Sekme Çözücü</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 340px;
+      background: #0d1117;
+      color: #f0f6fc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      padding: 12px;
+    }
+    h1 { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { font-size: 11px; color: #58a6ff; font-weight: 600; }
+    label { display: block; font-size: 11px; color: #8b949e; margin-bottom: 4px; margin-top: 8px; }
+    input, select, textarea {
+      width: 100%;
+      background: #161b22;
+      color: #f0f6fc;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: #58a6ff; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    button {
+      flex: 1;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary { background: #238636; color: #fff; }
+    .btn-primary:hover { background: #2ea043; }
+    .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-ghost { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; flex: 0 0 auto; }
+    .btn-ghost:hover { background: #30363d; }
+    .status {
+      margin-top: 10px;
+      padding: 8px;
+      border-radius: 8px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      font-size: 12px;
+      line-height: 1.4;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .err { color: #f85149; border-color: #f85149; }
+    .ok { color: #3fb950; }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>Sekme Ödev Çözücü</span>
+    <span class="badge">Overlay</span>
+  </h1>
+
+  <label for="server-url">Sunucu Adresi</label>
+  <input id="server-url" type="url" placeholder="https://senin-sunucun.com veya http://localhost:8000" />
+
+  <div class="row" style="margin-top:6px;">
+    <div style="flex:1;">
+      <label for="password" style="margin-top:2px;">Şifre</label>
+      <input id="password" type="password" placeholder="456456456" />
+    </div>
+    <div style="flex:1;">
+      <label for="model" style="margin-top:2px;">Model</label>
+      <select id="model">
+        <option value="claude-haiku-5-5">Haiku 5.5</option>
+        <option value="claude-opus-5-5">Opus 5.5</option>
+      </select>
+    </div>
+  </div>
+
+  <label for="prompt">Ek Komut (opsiyonel)</label>
+  <textarea id="prompt" rows="2" placeholder="Örn: Sadece 3. soruyu çöz veya detaylı yaz..."></textarea>
+
+  <div class="row">
+    <button id="solve-btn" class="btn-primary">Sekmeyi Analiz Et &amp; Üstüne Yaz</button>
+    <button id="clear-btn" class="btn-ghost">Temizle</button>
+  </div>
+
+  <div id="status" class="status" style="display:none;"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
