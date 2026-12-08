@@ -560,6 +560,21 @@
         </div>
 
         <button id="solve-main-btn" class="btn-primary" onclick="runSolve(false)">ÇÖZ</button>
+
+        <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
+          <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+            <span class="panel-label">Fotoğraf Sayfaları (Sınırsız)</span>
+            <div class="row">
+              <label class="btn-ghost" style="cursor:pointer;">
+                + Foto Çek / Ekle
+                <input id="batch-photo-input" type="file" accept="image/*" capture="environment" multiple style="display:none;" onchange="onBatchPhotosPicked(event)" />
+              </label>
+              <button class="btn-ghost" onclick="clearPhotoPages()">Temizle</button>
+            </div>
+          </div>
+          <div id="photo-pages-list" style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;"></div>
+          <button id="solve-photos-pdf-btn" class="btn-secondary" style="width:100%; margin-top:8px; display:none;" onclick="runSolvePhotosPdf()">Tüm Fotoğrafları Çöz &amp; PDF İndir</button>
+        </div>
       </div>
 
       <div class="panel pane-answer">
@@ -953,6 +968,155 @@ function clearPhoto() {
   document.getElementById("photo-clear").style.display = "none";
 }
 
+state.photoPages = state.photoPages || [];
+
+function onBatchPhotosPicked(e) {
+  const files = Array.from((e.target && e.target.files) || []);
+  if (!files.length) return;
+  files.forEach((file) => {
+    const r = new FileReader();
+    r.onload = () => {
+      state.photoPages.push({
+        id: Math.random().toString(36).slice(2, 10),
+        name: file.name || `Sayfa ${state.photoPages.length + 1}`,
+        dataUrl: r.result,
+        model: state.model || "claude-haiku-5-5",
+      });
+      renderPhotoPages();
+    };
+    r.readAsDataURL(file);
+  });
+  e.target.value = "";
+}
+
+function setPhotoPageModel(idx, model) {
+  if (state.photoPages[idx]) {
+    state.photoPages[idx].model = model;
+  }
+}
+
+function removePhotoPage(idx) {
+  state.photoPages.splice(idx, 1);
+  renderPhotoPages();
+}
+
+function clearPhotoPages() {
+  state.photoPages = [];
+  renderPhotoPages();
+}
+
+function renderPhotoPages() {
+  const list = document.getElementById("photo-pages-list");
+  const btn = document.getElementById("solve-photos-pdf-btn");
+  if (!list) return;
+  if (!state.photoPages.length) {
+    list.innerHTML = `<div style="font-size:12px; color:var(--muted);">Henüz fotoğraf eklenmedi. Tek tek veya toplu fotoğraf ekleyebilirsiniz.</div>`;
+    if (btn) btn.style.display = "none";
+    return;
+  }
+  if (btn) {
+    btn.style.display = "block";
+    btn.textContent = `Tüm Fotoğrafları Çöz & PDF İndir (${state.photoPages.length} Sayfa)`;
+  }
+  const models = (state.models && state.models.length)
+    ? state.models
+    : [
+        { id: "claude-haiku-5-5", short: "Haiku 5.5" },
+        { id: "claude-opus-5-5", short: "Opus 5.5" },
+      ];
+  list.innerHTML = state.photoPages.map((p, idx) => {
+    const opts = models.map((m) =>
+      `<option value="${escapeHtml(m.id)}" ${p.model === m.id ? "selected" : ""}>${escapeHtml(m.short || m.label || m.id)}</option>`
+    ).join("");
+    return `
+      <div class="row" style="justify-content:space-between; padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:rgba(255,255,255,0.03);">
+        <div class="row" style="gap:8px; min-width:0;">
+          <img src="${p.dataUrl}" style="width:32px; height:32px; object-fit:cover; border-radius:4px;" />
+          <span style="font-size:12px; font-weight:600;">Sayfa ${idx + 1}</span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <select class="input" style="padding:3px 6px; font-size:11px; width:auto;" onchange="setPhotoPageModel(${idx}, this.value)">${opts}</select>
+          <button class="btn-ghost" style="padding:2px 6px; font-size:11px;" onclick="removePhotoPage(${idx})">✕</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function runSolvePhotosPdf() {
+  if (state.solving) return;
+  if (!state.photoPages.length) {
+    alert("Önce en az bir fotoğraf ekleyin.");
+    return;
+  }
+  const btn = document.getElementById("solve-photos-pdf-btn");
+  const ansBox = document.getElementById("answer-box");
+  const metaBox = document.getElementById("answer-meta");
+  const prompt = document.getElementById("prompt-input").value.trim();
+
+  state.solving = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Fotoğraflar Çözülüyor...";
+  }
+  if (ansBox) {
+    ansBox.innerHTML = `<div class="answer-empty">${state.photoPages.length} fotoğraf sayfası çözülüyor ve tek PDF'te birleştiriliyor... Lütfen bekleyin.</div>`;
+  }
+  if (metaBox) metaBox.innerHTML = "";
+
+  try {
+    const res = await fetch("/api/solve-photos-pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pages: state.photoPages.map((p) => ({
+          image_b64: p.dataUrl,
+          model: p.model || state.model || "claude-haiku-5-5",
+        })),
+        web_search: state.webSearch,
+        prompt,
+        filename: "odev_cozumlu.pdf",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "Fotoğraflar çözülemedi.");
+    }
+    const dlUrl = `${data.download_url}?name=${encodeURIComponent(data.filename || "odev_cozumlu.pdf")}`;
+    if (metaBox) {
+      metaBox.innerHTML = `<span class="tag ok">${data.pages_solved.length} Sayfa</span><span class="tag">${data.total_annotations} İşaret</span><span class="tag mono">${data.elapsed}s</span>`;
+    }
+    if (ansBox) {
+      const summaryLines = (data.page_results || []).map(
+        (r) => `<div style="margin-bottom:6px;"><strong>Sayfa ${r.page} (${escapeHtml(r.model)}):</strong> ${r.annotations_drawn} işaret eklendi</div>`
+      ).join("");
+      ansBox.innerHTML = `
+        <div style="padding:12px; border:1px solid var(--border); border-radius:10px; background:rgba(74,222,128,0.08); margin-bottom:12px;">
+          <div style="font-weight:700; margin-bottom:8px;">Fotoğraflı &amp; İşaretli PDF Hazır!</div>
+          <a href="${dlUrl}" download="${escapeHtml(data.filename || 'odev_cozumlu.pdf')}" class="btn-primary" style="display:inline-block; text-decoration:none; padding:8px 14px; border-radius:8px;">İşaretli PDF'i İndir (${escapeHtml(data.filename || 'odev_cozumlu.pdf')})</a>
+        </div>
+        ${summaryLines}
+      `;
+    }
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = data.filename || "odev_cozumlu.pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    if (ansBox) {
+      ansBox.innerHTML = `<div class="answer-empty" style="color:#f87171;">Hata: ${escapeHtml(err.message || String(err))}</div>`;
+    }
+  } finally {
+    state.solving = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = `Tüm Fotoğrafları Çöz & PDF İndir (${state.photoPages.length} Sayfa)`;
+    }
+  }
+}
+
 async function runSolveFullPdf() {
   if (state.solving) return;
   const pdf = getCurrentPdf();
@@ -971,7 +1135,7 @@ async function runSolveFullPdf() {
     btn.textContent = "PDF Çözülüyor...";
   }
   if (ansBox) {
-    ansBox.innerHTML = `<div class="answer-empty">Tüm PDF (en fazla 10 sayfa) çözülüyor ve sayfalar işaretleniyor... Lütfen bekleyin.</div>`;
+    ansBox.innerHTML = `<div class="answer-empty">Tüm PDF (limitsiz) çözülüyor ve sayfalar işaretleniyor... Lütfen bekleyin.</div>`;
   }
   if (metaBox) metaBox.innerHTML = "";
 

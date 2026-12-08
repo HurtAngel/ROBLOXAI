@@ -335,15 +335,11 @@ def parse_pages_spec(spec: str, max_page: int) -> list[int]:
                     if p not in seen:
                         seen.add(p)
                         result.append(p)
-                    if len(result) >= _MAX_PAGES_PER_SOLVE:
-                        return result
         elif part.isdigit():
             p = int(part)
             if 1 <= p <= max_page and p not in seen:
                 seen.add(p)
                 result.append(p)
-                if len(result) >= _MAX_PAGES_PER_SOLVE:
-                    return result
     return result
 
 
@@ -678,6 +674,7 @@ class SolvePdfRequest(BaseModel):
     pdf_id: str
     pages: str = "all"
     model: str = "claude-haiku-5-5"
+    page_models: dict[str, str] = {}
     web_search: str = "off"
     prompt: str = ""
 
@@ -859,7 +856,7 @@ async def solve_pdf_full(req: SolvePdfRequest):
 
     pages_spec = (req.pages or "").strip().lower()
     if pages_spec in ("", "all", "tumu", "tümü"):
-        selected_pages = list(range(1, min(meta["page_count"], _MAX_PAGES_PER_SOLVE) + 1))
+        selected_pages = list(range(1, meta["page_count"] + 1))
     else:
         selected_pages = parse_pages_spec(req.pages, meta["page_count"])
 
@@ -870,10 +867,12 @@ async def solve_pdf_full(req: SolvePdfRequest):
         )
 
     sem = asyncio.Semaphore(3)
-    tasks = [
-        _solve_single_page_for_pdf(sem, meta, p, model, web_search, req.prompt.strip())
-        for p in selected_pages
-    ]
+    tasks = []
+    for p in selected_pages:
+        p_model = (req.page_models or {}).get(str(p), model)
+        if p_model not in ALLOWED_MODELS:
+            p_model = model
+        tasks.append(_solve_single_page_for_pdf(sem, meta, p, p_model, web_search, req.prompt.strip()))
     page_results = await asyncio.gather(*tasks)
 
     pdf_path = STORAGE_DIR / f"{meta['id']}.pdf"
@@ -904,6 +903,151 @@ async def solve_pdf_full(req: SolvePdfRequest):
         "page_results": [
             {
                 "page": r["page"],
+                "annotations_count": len(r["annotations"]),
+                "annotations_drawn": r.get("annotations_drawn", 0),
+                "answer": r["answer"],
+            }
+            for r in page_results
+        ],
+    }
+
+
+class PhotoPageItem(BaseModel):
+    image_b64: str
+    model: str = "claude-haiku-5-5"
+    prompt: str = ""
+
+
+class SolvePhotosPdfRequest(BaseModel):
+    pages: list[PhotoPageItem]
+    web_search: str = "off"
+    prompt: str = ""
+    filename: str = "odev_cozumlu.pdf"
+
+
+def _decode_data_url(data_url: str) -> bytes:
+    if "," in data_url:
+        _, b64_part = data_url.split(",", 1)
+    else:
+        b64_part = data_url
+    return base64.b64decode(b64_part)
+
+
+async def _solve_single_photo_for_pdf(
+    sem: asyncio.Semaphore,
+    idx: int,
+    total: int,
+    item: PhotoPageItem,
+    web_search: str,
+    global_prompt: str,
+) -> dict[str, Any]:
+    async with sem:
+        model = item.model if item.model in ALLOWED_MODELS else "claude-haiku-5-5"
+        prompt_parts = [
+            f"Fotoğraf Sayfa: {idx}/{total}",
+            "Bu sayfadaki TÜM soruları çöz. Her sorunun cevabını en üste yaz, kısa çözümünü ekle ve sayfa üzerindeki boş alanlara + doğru şıkların üstüne gelecek şekilde ```kitap ... ``` JSON anotasyonlarını eksiksiz üret.",
+        ]
+        combined_prompt = (item.prompt or "").strip() or global_prompt
+        if combined_prompt:
+            prompt_parts.append(f"KULLANICI KOMUTU:\n{combined_prompt}")
+
+        messages = [
+            {"role": "system", "content": SOLVER_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "\n\n".join(prompt_parts)},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": item.image_b64, "detail": "high"},
+                    },
+                ],
+            },
+        ]
+
+        venice_parameters: dict[str, Any] = {
+            "include_venice_system_prompt": False,
+            "enable_web_search": web_search,
+        }
+        if web_search in ("auto", "on"):
+            venice_parameters["enable_web_citations"] = True
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_completion_tokens": 4096,
+            "temperature": 0.2,
+            "venice_parameters": venice_parameters,
+        }
+        if model == "claude-opus-5-5":
+            payload["reasoning"] = {"enabled": False}
+            payload["venice_parameters"]["disable_thinking"] = True
+            payload["venice_parameters"]["strip_thinking_response"] = True
+
+        data = await _call_venice(payload)
+        choices = data.get("choices") or []
+        answer = ""
+        if choices:
+            answer = (choices[0].get("message") or {}).get("content") or ""
+        annotations = _extract_kitap_annotations(answer)
+        return {
+            "page": idx,
+            "model": model,
+            "answer": answer,
+            "annotations": annotations,
+        }
+
+
+@app.post("/api/solve-photos-pdf", dependencies=[Depends(require_auth)])
+async def solve_photos_pdf(req: SolvePhotosPdfRequest):
+    t0 = time.time()
+    if not req.pages:
+        raise HTTPException(status_code=400, detail="En az bir fotoğraf ekleyin.")
+
+    web_search = req.web_search if req.web_search in ("off", "auto", "on") else "off"
+    sem = asyncio.Semaphore(3)
+    total = len(req.pages)
+    tasks = [
+        _solve_single_photo_for_pdf(sem, i + 1, total, item, web_search, req.prompt.strip())
+        for i, item in enumerate(req.pages)
+    ]
+    page_results = await asyncio.gather(*tasks)
+
+    out_filename = f"photos_{uuid.uuid4().hex[:10]}.pdf"
+    out_path = SOLVED_DIR / out_filename
+
+    total_annotations = 0
+    with fitz.open() as doc:
+        for i, item in enumerate(req.pages):
+            res = page_results[i]
+            img_bytes = _decode_data_url(item.image_b64)
+            pix = fitz.Pixmap(img_bytes)
+            w, h = float(pix.width), float(pix.height)
+            if w <= 0 or h <= 0:
+                w, h = 595.0, 842.0
+            page = doc.new_page(width=w, height=h)
+            page.insert_image(page.rect, stream=img_bytes)
+            drawn = _annotate_pdf_page(page, res["annotations"])
+            res["annotations_drawn"] = drawn
+            total_annotations += drawn
+        doc.save(out_path, garbage=3, deflate=True)
+
+    dl_name = Path(req.filename or "odev_cozumlu.pdf").name
+    if not dl_name.lower().endswith(".pdf"):
+        dl_name += ".pdf"
+
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "ok": True,
+        "download_url": f"/api/solved-pdfs/{out_filename}",
+        "filename": dl_name,
+        "pages_solved": list(range(1, total + 1)),
+        "total_annotations": total_annotations,
+        "elapsed": elapsed,
+        "page_results": [
+            {
+                "page": r["page"],
+                "model": r["model"],
                 "annotations_count": len(r["annotations"]),
                 "annotations_drawn": r.get("annotations_drawn", 0),
                 "answer": r["answer"],
