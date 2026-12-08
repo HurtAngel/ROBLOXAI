@@ -971,23 +971,48 @@ function clearPhoto() {
 
 state.photoPages = state.photoPages || [];
 
-function onBatchPhotosPicked(e) {
-  const files = Array.from((e.target && e.target.files) || []);
-  if (!files.length) return;
-  files.forEach((file) => {
+function normalizeImageFile(file) {
+  return new Promise((resolve) => {
     const r = new FileReader();
     r.onload = () => {
-      state.photoPages.push({
-        id: Math.random().toString(36).slice(2, 10),
-        name: file.name || `Sayfa ${state.photoPages.length + 1}`,
-        dataUrl: r.result,
-        model: state.model || "claude-haiku-5-5",
-      });
-      renderPhotoPages();
+      const img = new Image();
+      img.onload = () => {
+        const maxEdge = 1600;
+        let w = img.naturalWidth || img.width || 1200;
+        let h = img.naturalHeight || img.height || 1600;
+        if (Math.max(w, h) > maxEdge) {
+          const s = maxEdge / Math.max(w, h);
+          w = Math.round(w * s);
+          h = Math.round(h * s);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.88));
+      };
+      img.onerror = () => resolve(r.result);
+      img.src = r.result;
     };
     r.readAsDataURL(file);
   });
+}
+
+async function onBatchPhotosPicked(e) {
+  const files = Array.from((e.target && e.target.files) || []);
   e.target.value = "";
+  if (!files.length) return;
+  for (const file of files) {
+    const dataUrl = await normalizeImageFile(file);
+    state.photoPages.push({
+      id: Math.random().toString(36).slice(2, 10),
+      name: file.name || `Sayfa ${state.photoPages.length + 1}`,
+      dataUrl,
+      model: state.model || "claude-haiku-5-5",
+    });
+    renderPhotoPages();
+  }
 }
 
 function setPhotoPageModel(idx, model) {

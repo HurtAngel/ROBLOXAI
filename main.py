@@ -682,17 +682,50 @@ class SolvePdfRequest(BaseModel):
 def _extract_kitap_annotations(answer: str) -> list[dict[str, Any]]:
     if not answer:
         return []
-    m = re.search(r"```kitap\s*([\s\S]*?)```", answer, re.IGNORECASE)
-    if not m:
-        return []
-    raw = m.group(1).strip()
-    try:
-        data = json.loads(raw)
-        if isinstance(data, dict) and isinstance(data.get("annotations"), list):
-            return [a for a in data["annotations"] if isinstance(a, dict)]
-    except Exception:
-        pass
-    return []
+    blocks = re.findall(r"```(?:kitap|json)\s*([\s\S]*?)```", answer, re.IGNORECASE)
+    for raw in blocks:
+        raw = raw.strip()
+        if not raw or "annotations" not in raw:
+            continue
+        # Try direct parse first, then repair unescaped backslashes / trailing commas
+        candidates = [
+            raw,
+            re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", raw),
+            re.sub(r",\s*([}\]])", r"\1", re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", raw)),
+        ]
+        for cand in candidates:
+            try:
+                data = json.loads(cand)
+                if isinstance(data, dict) and isinstance(data.get("annotations"), list):
+                    anns = [a for a in data["annotations"] if isinstance(a, dict)]
+                    if anns:
+                        return anns
+            except Exception:
+                continue
+
+    # Fallback: extract CEVAP / bullet lines from answer so the page is never left blank
+    fallback: list[dict[str, Any]] = []
+    lines = [ln.strip() for ln in answer.splitlines() if ln.strip()]
+    y_pos = 4.0
+    for ln in lines:
+        if ln.startswith("```"):
+            continue
+        clean = re.sub(r"[`*]", "", ln).strip()
+        if not clean:
+            continue
+        is_cevap = clean.upper().startswith("CEVAP")
+        if is_cevap or clean.startswith("•") or clean.startswith("-"):
+            fallback.append({
+                "type": "text",
+                "x": 4,
+                "y": round(y_pos, 1),
+                "text": clean[:110],
+                "color": "red" if is_cevap else "blue",
+            })
+            y_pos += 4.2
+            if y_pos > 90:
+                break
+    return fallback
 
 
 def _kitap_color(name: str) -> tuple[float, float, float]:
@@ -709,6 +742,8 @@ def _annotate_pdf_page(page: fitz.Page, annotations: list[dict[str, Any]]) -> in
     w, h = float(rect.width), float(rect.height)
     if w <= 0 or h <= 0:
         return 0
+    stroke_w = max(1.8, min(w, h) * 0.0032)
+    fontsize = max(9.5, w * 0.017)
     count = 0
     for ann in annotations:
         atype = (ann.get("type") or "").strip().lower()
@@ -724,34 +759,34 @@ def _annotate_pdf_page(page: fitz.Page, annotations: list[dict[str, Any]]) -> in
                     fitz.Point(x1, y1),
                     fitz.Point(x2, y2),
                     color=col,
-                    width=1.8,
+                    width=stroke_w,
                     dashes="[4 3]" if dashed else None,
                 )
                 label = str(ann.get("label") or "").strip()
                 if label:
                     mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-                    page.insert_text(fitz.Point(mx + 3, my - 3), label, fontsize=10, color=col)
+                    page.insert_text(fitz.Point(mx + 3, my - 3), label, fontsize=fontsize, color=col)
                 count += 1
             elif atype == "circle":
                 cx = max(0.0, min(100.0, float(ann.get("x", 0)))) / 100.0 * w
                 cy = max(0.0, min(100.0, float(ann.get("y", 0)))) / 100.0 * h
                 r_pct = max(0.8, min(12.0, float(ann.get("r", 2.2))))
                 radius = r_pct / 100.0 * min(w, h)
-                page.draw_circle(fitz.Point(cx, cy), radius, color=col, width=2.2)
+                page.draw_circle(fitz.Point(cx, cy), radius, color=col, width=stroke_w * 1.2)
                 count += 1
             elif atype == "text":
                 txt = str(ann.get("text") or "").strip()
                 if not txt:
                     continue
-                px = max(1.0, min(95.0, float(ann.get("x", 5)))) / 100.0 * w
-                py = max(2.0, min(97.0, float(ann.get("y", 5)))) / 100.0 * h
-                fontsize = max(8.5, min(12.0, w * 0.017))
-                box_w = max(80.0, w - px - 12.0)
-                box_rect = fitz.Rect(px, max(4.0, py - fontsize), px + box_w, min(h - 4.0, py + fontsize * 2.8))
-                # Subtle white backing for legibility over faint lines
-                bg_w = min(box_w, max(40.0, len(txt) * fontsize * 0.56 + 8.0))
-                bg_rect = fitz.Rect(px - 2.0, max(2.0, py - fontsize - 1.0), px + bg_w, min(h - 2.0, py + 4.0))
-                page.draw_rect(bg_rect, color=None, fill=(1.0, 1.0, 1.0), fill_opacity=0.82)
+                px = max(1.0, min(92.0, float(ann.get("x", 5)))) / 100.0 * w
+                py = max(2.0, min(96.0, float(ann.get("y", 5)))) / 100.0 * h
+                box_w = max(w * 0.25, w - px - w * 0.02)
+                box_h = fontsize * 3.6
+                box_rect = fitz.Rect(px, max(2.0, py - fontsize * 0.9), min(w - 2.0, px + box_w), min(h - 2.0, py + box_h))
+                bg_w = min(box_w, max(fontsize * 3.0, len(txt) * fontsize * 0.56 + fontsize))
+                bg_rect = fitz.Rect(max(1.0, px - 3.0), max(1.0, py - fontsize), min(w - 1.0, px + bg_w), min(h - 1.0, py + fontsize * 0.6))
+                page.draw_rect(bg_rect, color=col, width=0.5, fill=(1.0, 1.0, 1.0), fill_opacity=0.88)
+                placed = False
                 if hasattr(page, "insert_htmlbox"):
                     hex_col = "#{:02x}{:02x}{:02x}".format(int(col[0] * 255), int(col[1] * 255), int(col[2] * 255))
                     safe_txt = (
@@ -760,8 +795,13 @@ def _annotate_pdf_page(page: fitz.Page, annotations: list[dict[str, Any]]) -> in
                         .replace(">", "&gt;")
                     )
                     html = f'<div style="font-family:sans-serif;font-size:{fontsize:.1f}pt;font-weight:bold;color:{hex_col};line-height:1.15;">{safe_txt}</div>'
-                    page.insert_htmlbox(box_rect, html)
-                else:
+                    try:
+                        res_box = page.insert_htmlbox(box_rect, html)
+                        if isinstance(res_box, tuple) and res_box[0] >= 0:
+                            placed = True
+                    except Exception:
+                        placed = False
+                if not placed:
                     page.insert_text(fitz.Point(px, py), txt, fontsize=fontsize, color=col)
                 count += 1
         except Exception:
@@ -1025,6 +1065,10 @@ async def solve_photos_pdf(req: SolvePhotosPdfRequest):
             w, h = float(pix.width), float(pix.height)
             if w <= 0 or h <= 0:
                 w, h = 595.0, 842.0
+            max_edge = max(w, h)
+            if max_edge > 842.0:
+                scale = 842.0 / max_edge
+                w, h = w * scale, h * scale
             page = doc.new_page(width=w, height=h)
             page.insert_image(page.rect, stream=img_bytes)
             drawn = _annotate_pdf_page(page, res["annotations"])
