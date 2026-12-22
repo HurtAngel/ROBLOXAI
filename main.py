@@ -216,6 +216,15 @@ def _init_db() -> bool:
                         )
                         """
                     )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS pdf_files (
+                            id TEXT PRIMARY KEY,
+                            content BYTEA NOT NULL,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
                 conn.commit()
             _DB_READY = True
             return True
@@ -224,27 +233,84 @@ def _init_db() -> bool:
             return False
 
 
+def _save_pdf_bytes(pdf_id: str, pdf_path: Path) -> bool:
+    if not _init_db():
+        return False
+    try:
+        raw = pdf_path.read_bytes()
+        with _get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO pdf_files (id, content)
+                    VALUES (%s, %s)
+                    ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content
+                    """,
+                    (pdf_id, raw),
+                )
+            conn.commit()
+        return True
+    except Exception as exc:
+        print(f"[DB] pdf_files yazma hatası ({pdf_id}): {exc}")
+        return False
+
+
+def _delete_pdf_bytes(pdf_id: str) -> None:
+    if not _init_db():
+        return
+    try:
+        with _get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM pdf_files WHERE id = %s", (pdf_id,))
+            conn.commit()
+    except Exception as exc:
+        print(f"[DB] pdf_files silme hatası ({pdf_id}): {exc}")
+
+
+def _ensure_pdf_local(pdf_id: str) -> Path:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", pdf_id or "")
+    pdf_path = STORAGE_DIR / f"{safe_id}.pdf"
+    if pdf_path.exists():
+        return pdf_path
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT content FROM pdf_files WHERE id = %s", (safe_id,))
+                    row = cur.fetchone()
+            if row and row[0]:
+                pdf_path.write_bytes(bytes(row[0]))
+                return pdf_path
+        except Exception as exc:
+            print(f"[DB] pdf_files okuma hatası ({safe_id}): {exc}")
+    return pdf_path
+
+
 def _load_library() -> list[dict[str, Any]]:
     if _init_db():
         try:
             with _get_db_conn() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT id, filename, page_count, size_bytes, uploaded_at "
-                        "FROM pdf_library ORDER BY created_at DESC"
+                        "SELECT l.id, l.filename, l.page_count, l.size_bytes, l.uploaded_at, "
+                        "(f.id IS NOT NULL) AS in_db "
+                        "FROM pdf_library l "
+                        "LEFT JOIN pdf_files f ON f.id = l.id "
+                        "ORDER BY l.created_at DESC"
                     )
                     rows = cur.fetchall()
-            items = [
-                {
+            items = []
+            for r in rows:
+                it = {
                     "id": r[0],
                     "filename": r[1],
                     "page_count": r[2],
                     "size_bytes": r[3],
                     "uploaded_at": r[4],
                 }
-                for r in rows
-            ]
-            return [it for it in items if (STORAGE_DIR / f"{it.get('id')}.pdf").exists()]
+                if r[5] or (STORAGE_DIR / f"{it['id']}.pdf").exists():
+                    items.append(it)
+            return items
         except Exception as exc:
             print(f"[DB] pdf_library okuma hatası: {exc}")
 
@@ -746,7 +812,7 @@ def render_pdf_page_jpeg(
     if cache_path.exists():
         return cache_path.read_bytes()
 
-    pdf_path = STORAGE_DIR / f"{pdf_id}.pdf"
+    pdf_path = _ensure_pdf_local(pdf_id)
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF dosyası bulunamadı.")
 
@@ -774,7 +840,7 @@ def render_pdf_page_jpeg(
 
 
 def extract_page_text_hint(pdf_id: str, page_num: int, crop: str = "full") -> str:
-    pdf_path = STORAGE_DIR / f"{pdf_id}.pdf"
+    pdf_path = _ensure_pdf_local(pdf_id)
     if not pdf_path.exists():
         return ""
     try:
@@ -872,6 +938,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     lib = _load_library()
     lib.insert(0, entry)
     _save_library(lib)
+    _save_pdf_bytes(pdf_id, dest_path)
     return entry
 
 
@@ -881,6 +948,7 @@ async def delete_pdf(pdf_id: str):
     lib = _load_library()
     new_lib = [it for it in lib if it.get("id") != safe_id]
     _save_library(new_lib)
+    _delete_pdf_bytes(safe_id)
     (STORAGE_DIR / f"{safe_id}.pdf").unlink(missing_ok=True)
     for cached in CACHE_DIR.glob(f"{safe_id}_*.jpg"):
         cached.unlink(missing_ok=True)
@@ -907,7 +975,7 @@ async def search_pdf(pdf_id: str, q: str = Query(..., min_length=2)):
     if not meta:
         raise HTTPException(status_code=404, detail="PDF bulunamadı.")
     needle = q.strip().lower()
-    pdf_path = STORAGE_DIR / f"{meta['id']}.pdf"
+    pdf_path = _ensure_pdf_local(meta['id'])
     matches: list[dict[str, Any]] = []
     with fitz.open(pdf_path) as doc:
         for idx in range(doc.page_count):
@@ -1394,7 +1462,7 @@ async def solve_pdf_full(req: SolvePdfRequest):
         tasks.append(_solve_single_page_for_pdf(sem, meta, p, p_model, web_search, req.prompt.strip()))
     page_results = await asyncio.gather(*tasks)
 
-    pdf_path = STORAGE_DIR / f"{meta['id']}.pdf"
+    pdf_path = _ensure_pdf_local(meta['id'])
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF dosyası bulunamadı.")
 
