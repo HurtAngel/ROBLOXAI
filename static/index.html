@@ -579,6 +579,18 @@
           <div id="photo-pages-list" style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;"></div>
           <button id="solve-photos-pdf-btn" class="btn-secondary" style="width:100%; margin-top:8px; display:none;" onclick="runSolvePhotosPdf()">Tüm Fotoğrafları Çöz &amp; PDF İndir</button>
         </div>
+
+        <div id="admin-settings-panel" style="display:none; margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
+          <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+            <span class="panel-label">Admin • Şifre &amp; Limitler</span>
+            <div class="row">
+              <button class="btn-ghost" onclick="loadAdminDevices()">Yenile</button>
+              <button class="btn-ghost" onclick="openAdminCodes()">Kod Üret</button>
+            </div>
+          </div>
+          <div id="admin-last-code" class="mono" style="display:none; font-size:16px; font-weight:700; color:#4ade80; text-align:center; padding:6px; margin-bottom:6px; border:1px dashed #4ade80; border-radius:8px;"></div>
+          <div id="admin-devices-list" style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;"></div>
+        </div>
       </div>
 
       <div class="panel pane-answer">
@@ -714,12 +726,15 @@ function applySessionInfo(info) {
   if (info.pages_remaining !== undefined) state.pagesRemaining = info.pages_remaining;
   const badge = document.getElementById("quota-badge");
   const adminBtn = document.getElementById("admin-code-btn");
+  const adminPanel = document.getElementById("admin-settings-panel");
   if (!badge) return;
   if (state.role === "admin") {
     badge.style.display = "inline-flex";
     badge.textContent = "ADMIN • Sınırsız";
     badge.style.color = "#4ade80";
     if (adminBtn) adminBtn.style.display = "inline-flex";
+    if (adminPanel) adminPanel.style.display = "block";
+    loadAdminDevices();
   } else if (state.role === "user") {
     const rem = state.pagesRemaining ?? state.dailyLimit ?? 30;
     const lim = state.dailyLimit ?? 30;
@@ -727,9 +742,11 @@ function applySessionInfo(info) {
     badge.textContent = `Günlük: ${rem}/${lim}`;
     badge.style.color = rem <= 5 ? "#f87171" : "#60a5fa";
     if (adminBtn) adminBtn.style.display = "none";
+    if (adminPanel) adminPanel.style.display = "none";
   } else {
     badge.style.display = "none";
     if (adminBtn) adminBtn.style.display = "none";
+    if (adminPanel) adminPanel.style.display = "none";
   }
 }
 
@@ -740,10 +757,65 @@ async function openAdminCodes() {
     if (!res.ok) { alert(data.detail || "Kod üretilemedi"); return; }
     const code = data.code;
     try { await navigator.clipboard.writeText(code); } catch {}
-    alert(`Tek seferlik şifre: ${code}\n\n(Panoya kopyalandı. Bu şifreyi giren cihaz kalıcı olarak kullanıcı modunda tanınır ve günlük ${data.daily_limit || 30} sayfa limiti olur.)`);
+    const box = document.getElementById("admin-last-code");
+    if (box) {
+      box.style.display = "block";
+      box.textContent = `Tek seferlik şifre: ${code}`;
+    }
+    loadAdminDevices();
   } catch {
     alert("Bağlantı hatası");
   }
+}
+
+async function loadAdminDevices() {
+  const list = document.getElementById("admin-devices-list");
+  if (!list || state.role !== "admin") return;
+  try {
+    const res = await fetch("/api/admin/devices", { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) return;
+    const devices = data.devices || [];
+    if (!devices.length) {
+      list.innerHTML = `<div style="font-size:11px; color:var(--dim);">Henüz kodla giriş yapan cihaz yok.</div>`;
+      return;
+    }
+    list.innerHTML = devices.map(d => `
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:6px; border:1px solid var(--border); border-radius:8px; font-size:11px;">
+        <div>
+          <div class="mono" style="font-weight:600;">Kod: ${escapeHtml(d.code_used || "-")}</div>
+          <div style="color:var(--dim);">Bugün: ${d.pages_used}/${d.daily_limit} (Kalan ${d.pages_remaining})</div>
+        </div>
+        <div class="row" style="gap:4px;">
+          <input id="lim-${escapeHtml(d.token)}" type="number" min="0" max="10000" value="${d.daily_limit}" class="input mono" style="width:58px; padding:4px 6px; font-size:11px;" />
+          <button class="btn-ghost" onclick="saveDeviceLimit('${escapeHtml(d.token)}')">Kaydet</button>
+          <button class="btn-ghost" title="Bugünkü kullanımı sıfırla" onclick="resetDeviceUsage('${escapeHtml(d.token)}')">0la</button>
+        </div>
+      </div>
+    `).join("");
+  } catch {}
+}
+
+async function saveDeviceLimit(token) {
+  const inp = document.getElementById(`lim-${token}`);
+  if (!inp) return;
+  const daily_limit = parseInt(inp.value, 10);
+  if (Number.isNaN(daily_limit) || daily_limit < 0) return;
+  await fetch(`/api/admin/devices/${encodeURIComponent(token)}`, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ daily_limit }),
+  });
+  loadAdminDevices();
+}
+
+async function resetDeviceUsage(token) {
+  await fetch(`/api/admin/devices/${encodeURIComponent(token)}`, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ reset_usage: true }),
+  });
+  loadAdminDevices();
 }
 
 async function doLogin() {

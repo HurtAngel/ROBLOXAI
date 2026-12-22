@@ -771,6 +771,112 @@ async def admin_list_codes():
     return {"codes": _list_one_time_codes(), "daily_limit": DAILY_USER_PAGE_LIMIT}
 
 
+def _list_user_devices() -> list[dict[str, Any]]:
+    today = _today_str()
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT d.token, d.code_used, d.daily_limit, "
+                        "COALESCE(u.pages_used, 0), "
+                        "TO_CHAR(d.created_at, 'YYYY-MM-DD HH24:MI') "
+                        "FROM user_devices d "
+                        "LEFT JOIN user_daily_usage u "
+                        "ON u.token = d.token AND u.usage_date = %s "
+                        "ORDER BY d.created_at DESC",
+                        (today,),
+                    )
+                    rows = cur.fetchall()
+            return [
+                {
+                    "token": r[0],
+                    "code_used": r[1],
+                    "daily_limit": int(r[2]),
+                    "pages_used": int(r[3]),
+                    "pages_remaining": max(0, int(r[2]) - int(r[3])),
+                    "created_at": r[4],
+                }
+                for r in rows
+            ]
+        except Exception as exc:
+            print(f"[DB] user_devices listeleme hatası: {exc}")
+
+    data = _load_auth_file()
+    out = []
+    for tok, dev in data["devices"].items():
+        lim = int(dev.get("daily_limit", DAILY_USER_PAGE_LIMIT))
+        used = int(data["usage"].get(f"{tok}:{today}", 0))
+        out.append(
+            {
+                "token": tok,
+                "code_used": dev.get("code_used", ""),
+                "daily_limit": lim,
+                "pages_used": used,
+                "pages_remaining": max(0, lim - used),
+                "created_at": dev.get("created_at", ""),
+            }
+        )
+    out.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return out
+
+
+class UpdateDeviceBody(BaseModel):
+    daily_limit: Optional[int] = None
+    reset_usage: bool = False
+
+
+@app.get("/api/admin/devices", dependencies=[Depends(require_admin)])
+async def admin_list_devices():
+    return {"devices": _list_user_devices()}
+
+
+@app.patch("/api/admin/devices/{token}", dependencies=[Depends(require_admin)])
+async def admin_update_device(token: str, body: UpdateDeviceBody):
+    safe_tok = (token or "").strip()
+    if not safe_tok.startswith("usr_"):
+        raise HTTPException(status_code=400, detail="Geçersiz cihaz token.")
+    today = _today_str()
+    new_limit = None
+    if body.daily_limit is not None:
+        new_limit = max(0, min(10000, int(body.daily_limit)))
+
+    updated = False
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    if new_limit is not None:
+                        cur.execute(
+                            "UPDATE user_devices SET daily_limit = %s WHERE token = %s",
+                            (new_limit, safe_tok),
+                        )
+                        if cur.rowcount > 0:
+                            updated = True
+                    if body.reset_usage:
+                        cur.execute(
+                            "DELETE FROM user_daily_usage WHERE token = %s AND usage_date = %s",
+                            (safe_tok, today),
+                        )
+                        updated = True
+                conn.commit()
+        except Exception as exc:
+            print(f"[DB] user_devices güncelleme hatası: {exc}")
+
+    if not updated:
+        data = _load_auth_file()
+        dev = data["devices"].get(safe_tok)
+        if not dev:
+            raise HTTPException(status_code=404, detail="Cihaz bulunamadı.")
+        if new_limit is not None:
+            dev["daily_limit"] = new_limit
+        if body.reset_usage:
+            data["usage"].pop(f"{safe_tok}:{today}", None)
+        _save_auth_file(data)
+
+    return {"ok": True, "devices": _list_user_devices()}
+
+
 # ==============================================================================
 # PDF RENDERING & PAGE PARSING
 # ==============================================================================
