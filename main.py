@@ -29,6 +29,18 @@ SITE_PASSWORD = "456456456"
 VENICE_API_KEY = "VENICE_INFERENCE_KEY_YMM8dq9zA1jFqtR0ud_DAzxB0gx-WogpOxHNYNWGdh"
 VENICE_API_URL = "https://api.venice.ai/api/v1/chat/completions"
 
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL",
+    "postgresql://u_dsrlrq:PFlZwJrVetRx@sql.freedb.tech:5432/freedb_kwixmoro",
+)
+
+try:
+    import psycopg
+    from psycopg.types.json import Jsonb
+except Exception:
+    psycopg = None
+    Jsonb = None
+
 ALLOWED_MODELS = {
     "claude-haiku-5-5": {
         "id": "claude-haiku-5-5",
@@ -127,9 +139,83 @@ app.add_middleware(
 
 
 # ==============================================================================
-# STORAGE HELPERS
+# STORAGE HELPERS (PostgreSQL + Local JSON Fallback)
 # ==============================================================================
+_DB_READY = False
+_DB_INIT_LOCK = threading.Lock()
+
+
+def _get_db_conn():
+    if psycopg is None or not DATABASE_URL:
+        return None
+    return psycopg.connect(DATABASE_URL, connect_timeout=5)
+
+
+def _init_db() -> bool:
+    global _DB_READY
+    if _DB_READY:
+        return True
+    if psycopg is None or not DATABASE_URL:
+        return False
+    with _DB_INIT_LOCK:
+        if _DB_READY:
+            return True
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS pdf_library (
+                            id TEXT PRIMARY KEY,
+                            filename TEXT NOT NULL,
+                            page_count INTEGER NOT NULL,
+                            size_bytes BIGINT NOT NULL,
+                            uploaded_at TEXT NOT NULL,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS solve_history (
+                            id SERIAL PRIMARY KEY,
+                            entry JSONB NOT NULL,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                conn.commit()
+            _DB_READY = True
+            return True
+        except Exception as exc:
+            print(f"[DB] PostgreSQL bağlantısı kurulamadı, JSON fallback kullanılıyor: {exc}")
+            return False
+
+
 def _load_library() -> list[dict[str, Any]]:
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT id, filename, page_count, size_bytes, uploaded_at "
+                        "FROM pdf_library ORDER BY created_at DESC"
+                    )
+                    rows = cur.fetchall()
+            items = [
+                {
+                    "id": r[0],
+                    "filename": r[1],
+                    "page_count": r[2],
+                    "size_bytes": r[3],
+                    "uploaded_at": r[4],
+                }
+                for r in rows
+            ]
+            return [it for it in items if (STORAGE_DIR / f"{it.get('id')}.pdf").exists()]
+        except Exception as exc:
+            print(f"[DB] pdf_library okuma hatası: {exc}")
+
     with _META_LOCK:
         if not META_FILE.exists():
             return []
@@ -144,6 +230,38 @@ def _load_library() -> list[dict[str, Any]]:
 
 
 def _save_library(items: list[dict[str, Any]]) -> None:
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    ids = [it.get("id") for it in items if it.get("id")]
+                    if ids:
+                        cur.execute("DELETE FROM pdf_library WHERE NOT (id = ANY(%s))", (ids,))
+                    else:
+                        cur.execute("DELETE FROM pdf_library")
+                    for it in items:
+                        cur.execute(
+                            """
+                            INSERT INTO pdf_library (id, filename, page_count, size_bytes, uploaded_at)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (id) DO UPDATE SET
+                                filename = EXCLUDED.filename,
+                                page_count = EXCLUDED.page_count,
+                                size_bytes = EXCLUDED.size_bytes,
+                                uploaded_at = EXCLUDED.uploaded_at
+                            """,
+                            (
+                                it["id"],
+                                it["filename"],
+                                int(it["page_count"]),
+                                int(it["size_bytes"]),
+                                it["uploaded_at"],
+                            ),
+                        )
+                conn.commit()
+        except Exception as exc:
+            print(f"[DB] pdf_library yazma hatası: {exc}")
+
     with _META_LOCK:
         META_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -157,6 +275,16 @@ def _get_pdf_meta(pdf_id: str) -> Optional[dict[str, Any]]:
 
 
 def _load_history() -> list[dict[str, Any]]:
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT entry FROM solve_history ORDER BY id DESC LIMIT 30")
+                    rows = cur.fetchall()
+            return [r[0] for r in rows if isinstance(r[0], dict)]
+        except Exception as exc:
+            print(f"[DB] solve_history okuma hatası: {exc}")
+
     with _HISTORY_LOCK:
         if not HISTORY_FILE.exists():
             return []
@@ -167,6 +295,21 @@ def _load_history() -> list[dict[str, Any]]:
 
 
 def _append_history(entry: dict[str, Any]) -> None:
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("INSERT INTO solve_history (entry) VALUES (%s)", (Jsonb(entry),))
+                    cur.execute(
+                        """
+                        DELETE FROM solve_history
+                        WHERE id NOT IN (SELECT id FROM solve_history ORDER BY id DESC LIMIT 30)
+                        """
+                    )
+                conn.commit()
+        except Exception as exc:
+            print(f"[DB] solve_history yazma hatası: {exc}")
+
     with _HISTORY_LOCK:
         items = []
         if HISTORY_FILE.exists():

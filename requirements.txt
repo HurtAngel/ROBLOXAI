@@ -4,3 +4,4 @@ httpx
 pydantic
 python-multipart
 pymupdf
+psycopg[binary]
