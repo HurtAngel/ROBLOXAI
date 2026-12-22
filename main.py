@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -26,6 +27,7 @@ from pydantic import BaseModel
 # CONFIGURATION (Direct as requested)
 # ==============================================================================
 SITE_PASSWORD = "456456456"
+DAILY_USER_PAGE_LIMIT = 30
 VENICE_API_KEY = "VENICE_INFERENCE_KEY_YMM8dq9zA1jFqtR0ud_DAzxB0gx-WogpOxHNYNWGdh"
 VENICE_API_URL = "https://api.venice.ai/api/v1/chat/completions"
 
@@ -184,6 +186,36 @@ def _init_db() -> bool:
                         )
                         """
                     )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS one_time_codes (
+                            code TEXT PRIMARY KEY,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            used_at TIMESTAMPTZ NULL,
+                            used_by_token TEXT NULL
+                        )
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS user_devices (
+                            token TEXT PRIMARY KEY,
+                            code_used TEXT NOT NULL,
+                            daily_limit INTEGER NOT NULL DEFAULT 30,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS user_daily_usage (
+                            token TEXT NOT NULL,
+                            usage_date TEXT NOT NULL,
+                            pages_used INTEGER NOT NULL DEFAULT 0,
+                            PRIMARY KEY (token, usage_date)
+                        )
+                        """
+                    )
                 conn.commit()
             _DB_READY = True
             return True
@@ -333,16 +365,259 @@ def _prune_cache() -> None:
 
 
 # ==============================================================================
-# AUTHENTICATION
+# AUTHENTICATION & QUOTA (Admin + Permanent One-Time Code Users)
 # ==============================================================================
+AUTH_FILE = STORAGE_DIR / "auth_state.json"
+_AUTH_LOCK = threading.Lock()
+
+
+def _today_str() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _load_auth_file() -> dict[str, Any]:
+    with _AUTH_LOCK:
+        if not AUTH_FILE.exists():
+            return {"codes": {}, "devices": {}, "usage": {}}
+        try:
+            data = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
+            data.setdefault("codes", {})
+            data.setdefault("devices", {})
+            data.setdefault("usage", {})
+            return data
+        except Exception:
+            return {"codes": {}, "devices": {}, "usage": {}}
+
+
+def _save_auth_file(data: dict[str, Any]) -> None:
+    with _AUTH_LOCK:
+        AUTH_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _create_one_time_code() -> str:
+    for _ in range(20):
+        code = f"{secrets.randbelow(900000) + 100000}"
+        created_at = time.strftime("%Y-%m-%d %H:%M")
+        if _init_db():
+            try:
+                with _get_db_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO one_time_codes (code) VALUES (%s) ON CONFLICT (code) DO NOTHING",
+                            (code,),
+                        )
+                        if cur.rowcount == 1:
+                            conn.commit()
+                            return code
+            except Exception as exc:
+                print(f"[DB] one_time_codes yazma hatası: {exc}")
+        data = _load_auth_file()
+        if code not in data["codes"] and code != SITE_PASSWORD:
+            data["codes"][code] = {"code": code, "created_at": created_at, "used_at": None, "used_by_token": None}
+            _save_auth_file(data)
+            return code
+    raise HTTPException(status_code=500, detail="Kod üretilemedi.")
+
+
+def _list_one_time_codes() -> list[dict[str, Any]]:
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT code, TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI'), "
+                        "CASE WHEN used_at IS NULL THEN NULL ELSE TO_CHAR(used_at, 'YYYY-MM-DD HH24:MI') END "
+                        "FROM one_time_codes ORDER BY created_at DESC LIMIT 30"
+                    )
+                    rows = cur.fetchall()
+            return [{"code": r[0], "created_at": r[1], "used_at": r[2]} for r in rows]
+        except Exception as exc:
+            print(f"[DB] one_time_codes okuma hatası: {exc}")
+    data = _load_auth_file()
+    items = list(data["codes"].values())
+    items.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return [{"code": it["code"], "created_at": it.get("created_at"), "used_at": it.get("used_at")} for it in items[:30]]
+
+
+def _consume_one_time_code(code: str) -> Optional[dict[str, Any]]:
+    code = (code or "").strip()
+    if not code or code == SITE_PASSWORD:
+        return None
+    device_token = f"usr_{secrets.token_hex(24)}"
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE one_time_codes SET used_at = NOW(), used_by_token = %s "
+                        "WHERE code = %s AND used_at IS NULL RETURNING code",
+                        (device_token, code),
+                    )
+                    if cur.fetchone():
+                        cur.execute(
+                            "INSERT INTO user_devices (token, code_used, daily_limit) VALUES (%s, %s, %s)",
+                            (device_token, code, DAILY_USER_PAGE_LIMIT),
+                        )
+                        conn.commit()
+                        return {"token": device_token, "daily_limit": DAILY_USER_PAGE_LIMIT}
+                    conn.rollback()
+                    return None
+        except Exception as exc:
+            print(f"[DB] one_time_codes doğrulama hatası: {exc}")
+
+    data = _load_auth_file()
+    entry = data["codes"].get(code)
+    if entry and not entry.get("used_at"):
+        entry["used_at"] = time.strftime("%Y-%m-%d %H:%M")
+        entry["used_by_token"] = device_token
+        data["devices"][device_token] = {
+            "token": device_token,
+            "code_used": code,
+            "daily_limit": DAILY_USER_PAGE_LIMIT,
+            "created_at": entry["used_at"],
+        }
+        _save_auth_file(data)
+        return {"token": device_token, "daily_limit": DAILY_USER_PAGE_LIMIT}
+    return None
+
+
+def _get_user_device(token: str) -> Optional[dict[str, Any]]:
+    if not token or not token.startswith("usr_"):
+        return None
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT token, daily_limit FROM user_devices WHERE token = %s",
+                        (token,),
+                    )
+                    row = cur.fetchone()
+            if row:
+                return {"token": row[0], "daily_limit": int(row[1])}
+            return None
+        except Exception as exc:
+            print(f"[DB] user_devices okuma hatası: {exc}")
+    data = _load_auth_file()
+    dev = data["devices"].get(token)
+    if dev:
+        return {"token": token, "daily_limit": int(dev.get("daily_limit", DAILY_USER_PAGE_LIMIT))}
+    return None
+
+
+def _get_daily_usage(token: str) -> int:
+    today = _today_str()
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pages_used FROM user_daily_usage WHERE token = %s AND usage_date = %s",
+                        (token, today),
+                    )
+                    row = cur.fetchone()
+            return int(row[0]) if row else 0
+        except Exception as exc:
+            print(f"[DB] user_daily_usage okuma hatası: {exc}")
+    data = _load_auth_file()
+    return int(data["usage"].get(f"{token}:{today}", 0))
+
+
+def _increment_daily_usage(token: str, count: int) -> int:
+    today = _today_str()
+    if _init_db():
+        try:
+            with _get_db_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO user_daily_usage (token, usage_date, pages_used)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (token, usage_date)
+                        DO UPDATE SET pages_used = user_daily_usage.pages_used + EXCLUDED.pages_used
+                        RETURNING pages_used
+                        """,
+                        (token, today, int(count)),
+                    )
+                    val = int(cur.fetchone()[0])
+                conn.commit()
+            return val
+        except Exception as exc:
+            print(f"[DB] user_daily_usage yazma hatası: {exc}")
+    data = _load_auth_file()
+    key = f"{token}:{today}"
+    new_val = int(data["usage"].get(key, 0)) + int(count)
+    data["usage"][key] = new_val
+    _save_auth_file(data)
+    return new_val
+
+
+def _extract_token(request: Request, x_auth_token: Optional[str] = Header(None)) -> Optional[str]:
+    return x_auth_token or request.cookies.get("pdf_ai_auth") or request.query_params.get("token")
+
+
+def _get_session(request: Request, x_auth_token: Optional[str] = Header(None)) -> Optional[dict[str, Any]]:
+    token = _extract_token(request, x_auth_token)
+    if not token:
+        return None
+    if token == SESSION_TOKEN:
+        return {
+            "token": token,
+            "role": "admin",
+            "daily_limit": None,
+            "pages_used": 0,
+            "pages_remaining": None,
+        }
+    dev = _get_user_device(token)
+    if dev:
+        limit = dev["daily_limit"]
+        used = _get_daily_usage(token)
+        return {
+            "token": token,
+            "role": "user",
+            "daily_limit": limit,
+            "pages_used": used,
+            "pages_remaining": max(0, limit - used),
+        }
+    return None
+
+
 def _is_authenticated(request: Request, x_auth_token: Optional[str] = Header(None)) -> bool:
-    token = x_auth_token or request.cookies.get("pdf_ai_auth") or request.query_params.get("token")
-    return token == SESSION_TOKEN
+    return _get_session(request, x_auth_token) is not None
 
 
-def require_auth(request: Request, x_auth_token: Optional[str] = Header(None)) -> None:
-    if not _is_authenticated(request, x_auth_token):
+def require_auth(request: Request, x_auth_token: Optional[str] = Header(None)) -> dict[str, Any]:
+    session = _get_session(request, x_auth_token)
+    if not session:
         raise HTTPException(status_code=401, detail="Şifre doğrulaması gerekli.")
+    return session
+
+
+def require_admin(request: Request, x_auth_token: Optional[str] = Header(None)) -> dict[str, Any]:
+    session = require_auth(request, x_auth_token)
+    if session.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Bu işlem için admin yetkisi gerekli.")
+    return session
+
+
+def _consume_quota(session: dict[str, Any], page_count: int) -> dict[str, Any]:
+    if session.get("role") != "user":
+        return {"role": "admin", "daily_limit": None, "pages_used": 0, "pages_remaining": None}
+    limit = int(session["daily_limit"])
+    used = _get_daily_usage(session["token"])
+    remaining = max(0, limit - used)
+    if used + page_count > limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Günlük {limit} sayfa limitine ulaştınız. Kalan hakkınız: {remaining} sayfa.",
+        )
+    new_used = _increment_daily_usage(session["token"], page_count)
+    return {
+        "role": "user",
+        "daily_limit": limit,
+        "pages_used": new_used,
+        "pages_remaining": max(0, limit - new_used),
+    }
 
 
 class LoginBody(BaseModel):
@@ -351,22 +626,65 @@ class LoginBody(BaseModel):
 
 @app.post("/api/auth/login")
 async def login(body: LoginBody):
-    if (body.password or "").strip() != SITE_PASSWORD:
-        raise HTTPException(status_code=401, detail="Hatalı şifre!")
-    res = JSONResponse({"ok": True, "token": SESSION_TOKEN})
-    res.set_cookie(
-        key="pdf_ai_auth",
-        value=SESSION_TOKEN,
-        httponly=False,
-        samesite="lax",
-        max_age=60 * 60 * 24 * 30,
-    )
-    return res
+    pw = (body.password or "").strip()
+    if pw == SITE_PASSWORD:
+        res = JSONResponse(
+            {
+                "ok": True,
+                "token": SESSION_TOKEN,
+                "role": "admin",
+                "daily_limit": None,
+                "pages_used": 0,
+                "pages_remaining": None,
+            }
+        )
+        res.set_cookie(
+            key="pdf_ai_auth",
+            value=SESSION_TOKEN,
+            httponly=False,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 365,
+        )
+        return res
+
+    consumed = _consume_one_time_code(pw)
+    if consumed:
+        token = consumed["token"]
+        limit = consumed["daily_limit"]
+        res = JSONResponse(
+            {
+                "ok": True,
+                "token": token,
+                "role": "user",
+                "daily_limit": limit,
+                "pages_used": 0,
+                "pages_remaining": limit,
+            }
+        )
+        res.set_cookie(
+            key="pdf_ai_auth",
+            value=token,
+            httponly=False,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 365 * 10,  # Kalıcı cihaz tanıma
+        )
+        return res
+
+    raise HTTPException(status_code=401, detail="Hatalı veya kullanılmış şifre!")
 
 
 @app.get("/api/auth/check")
 async def auth_check(request: Request, x_auth_token: Optional[str] = Header(None)):
-    return {"authenticated": _is_authenticated(request, x_auth_token)}
+    session = _get_session(request, x_auth_token)
+    if not session:
+        return {"authenticated": False}
+    return {
+        "authenticated": True,
+        "role": session["role"],
+        "daily_limit": session["daily_limit"],
+        "pages_used": session["pages_used"],
+        "pages_remaining": session["pages_remaining"],
+    }
 
 
 @app.post("/api/auth/logout")
@@ -374,6 +692,17 @@ async def logout():
     res = JSONResponse({"ok": True})
     res.delete_cookie("pdf_ai_auth")
     return res
+
+
+@app.post("/api/admin/codes", dependencies=[Depends(require_admin)])
+async def admin_create_code():
+    code = _create_one_time_code()
+    return {"code": code, "daily_limit": DAILY_USER_PAGE_LIMIT}
+
+
+@app.get("/api/admin/codes", dependencies=[Depends(require_admin)])
+async def admin_list_codes():
+    return {"codes": _list_one_time_codes(), "daily_limit": DAILY_USER_PAGE_LIMIT}
 
 
 # ==============================================================================
@@ -644,8 +973,8 @@ async def _call_venice(payload: dict[str, Any]) -> dict[str, Any]:
         return resp.json()
 
 
-@app.post("/api/solve", dependencies=[Depends(require_auth)])
-async def solve(req: SolveRequest):
+@app.post("/api/solve")
+async def solve(req: SolveRequest, session: dict[str, Any] = Depends(require_auth)):
     t0 = time.time()
     model = req.model if req.model in ALLOWED_MODELS else "claude-haiku-5-5"
     web_search = req.web_search if req.web_search in ("off", "auto", "on") else "off"
@@ -666,6 +995,7 @@ async def solve(req: SolveRequest):
                 status_code=400,
                 detail=f"Geçerli sayfa numarası girin (1 - {meta['page_count']}).",
             )
+        quota_info = _consume_quota(session, len(selected_pages))
         for p in selected_pages:
             # High quality image for crisp geometry numbers/angles
             jpg = render_pdf_page_jpeg(
@@ -801,6 +1131,9 @@ async def solve(req: SolveRequest):
         "annotations": _extract_kitap_annotations(answer),
     }
     _append_history(record)
+    if not req.pdf_id:
+        quota_info = _consume_quota(session, 1)
+    record["quota"] = quota_info
     return record
 
 

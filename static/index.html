@@ -446,6 +446,8 @@
         <button id="top-opus" onclick="setModel('claude-opus-5-5')">Opus 5.5</button>
       </div>
       <button id="top-web" class="btn-ghost" onclick="cycleWebSearch()">Web: Kapalı</button>
+      <span id="quota-badge" class="tag mono" style="display:none;"></span>
+      <button id="admin-code-btn" class="btn-ghost" style="display:none;" onclick="openAdminCodes()">Kod Üret</button>
       <a href="/api/extension.zip" download="pdf-ai-chrome-eklenti.zip" class="btn-ghost desktop-only" style="text-decoration:none; display:inline-flex; align-items:center;">Eklenti (.zip)</a>
       <button class="btn-ghost" onclick="toggleWatchMode()">Saat</button>
       <button class="btn-ghost" onclick="doLogout()">Çıkış</button>
@@ -704,6 +706,46 @@ document.getElementById("pin-input").addEventListener("keydown", e => {
   if (e.key === "Enter") doLogin();
 });
 
+function applySessionInfo(info) {
+  if (!info) return;
+  if (info.role) state.role = info.role;
+  if (info.daily_limit !== undefined) state.dailyLimit = info.daily_limit;
+  if (info.pages_used !== undefined) state.pagesUsed = info.pages_used;
+  if (info.pages_remaining !== undefined) state.pagesRemaining = info.pages_remaining;
+  const badge = document.getElementById("quota-badge");
+  const adminBtn = document.getElementById("admin-code-btn");
+  if (!badge) return;
+  if (state.role === "admin") {
+    badge.style.display = "inline-flex";
+    badge.textContent = "ADMIN • Sınırsız";
+    badge.style.color = "#4ade80";
+    if (adminBtn) adminBtn.style.display = "inline-flex";
+  } else if (state.role === "user") {
+    const rem = state.pagesRemaining ?? state.dailyLimit ?? 30;
+    const lim = state.dailyLimit ?? 30;
+    badge.style.display = "inline-flex";
+    badge.textContent = `Günlük: ${rem}/${lim}`;
+    badge.style.color = rem <= 5 ? "#f87171" : "#60a5fa";
+    if (adminBtn) adminBtn.style.display = "none";
+  } else {
+    badge.style.display = "none";
+    if (adminBtn) adminBtn.style.display = "none";
+  }
+}
+
+async function openAdminCodes() {
+  try {
+    const res = await fetch("/api/admin/codes", { method: "POST", headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) { alert(data.detail || "Kod üretilemedi"); return; }
+    const code = data.code;
+    try { await navigator.clipboard.writeText(code); } catch {}
+    alert(`Tek seferlik şifre: ${code}\n\n(Panoya kopyalandı. Bu şifreyi giren cihaz kalıcı olarak kullanıcı modunda tanınır ve günlük ${data.daily_limit || 30} sayfa limiti olur.)`);
+  } catch {
+    alert("Bağlantı hatası");
+  }
+}
+
 async function doLogin() {
   const password = document.getElementById("pin-input").value.trim();
   const errEl = document.getElementById("login-err");
@@ -723,6 +765,7 @@ async function doLogin() {
     }
     state.token = data.token;
     localStorage.setItem("pdf_ai_token", state.token);
+    applySessionInfo(data);
     showApp();
   } catch {
     errEl.textContent = "Bağlantı hatası";
@@ -732,7 +775,9 @@ async function doLogin() {
 async function doLogout() {
   await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
   state.token = "";
+  state.role = "";
   localStorage.removeItem("pdf_ai_token");
+  applySessionInfo({ role: "" });
   document.getElementById("app").style.display = "none";
   document.getElementById("login-screen").style.display = "flex";
   document.getElementById("pin-input").value = "";
@@ -742,7 +787,7 @@ async function checkInitialAuth() {
   try {
     const res = await fetch("/api/auth/check", { headers: authHeaders() });
     const data = await res.json();
-    if (data.authenticated) { showApp(); return; }
+    if (data.authenticated) { applySessionInfo(data); showApp(); return; }
   } catch {}
   document.getElementById("login-screen").style.display = "flex";
 }
@@ -750,6 +795,7 @@ async function checkInitialAuth() {
 function showApp() {
   document.getElementById("login-screen").style.display = "none";
   document.getElementById("app").style.display = "block";
+  applySessionInfo(state);
   setModel(state.model);
   updateWebButtons();
   loadPdfs();
@@ -1273,6 +1319,7 @@ async function runSolve(quickFromPage = false, isFollowUp = false, followUpText 
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || `Hata (${res.status})`);
     state.lastRecord = data;
+    if (data.quota) applySessionInfo(data.quota);
     state.followUpHistory.push({ role: "user", content: prompt || `Sayfa ${pages}` });
     state.followUpHistory.push({ role: "assistant", content: data.answer || "" });
     renderRecord(data);
