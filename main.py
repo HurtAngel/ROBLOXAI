@@ -1484,24 +1484,57 @@ async def _solve_single_page_for_pdf(
 
         prompt_parts = [
             f"Kaynak PDF: {meta['filename']} | Sayfa: {page_num}/{meta['page_count']}",
-            "Bu sayfadaki TÜM soruları çöz. Her sorunun cevabını en üste yaz, kısa çözümünü ekle ve sayfa üzerindeki boş alanlara + doğru şıkların üstüne gelecek şekilde ```kitap ... ``` JSON anotasyonlarını eksiksiz üret.",
         ]
+        user_content: list[dict[str, Any]] = []
+
+        if page_num > 1:
+            prev_num = page_num - 1
+            prev_jpg = render_pdf_page_jpeg(
+                meta["id"],
+                prev_num,
+                dpi=130,
+                crop="full",
+                max_edge=1200,
+                quality=78,
+            )
+            prev_b64 = base64.b64encode(prev_jpg).decode("ascii")
+            prev_hint = extract_page_text_hint(meta["id"], prev_num, crop="full")
+            prompt_parts.append(
+                f"BAĞLAM BİLGİSİ: İlk görsel ÖNCEKİ SAYFA ({prev_num}. sayfa) olup SADECE referans/veri içindir. "
+                f"Önceki sayfadaki soruları ÇÖZME ve ona anotasyon üretme! "
+                f"Eğer {page_num}. sayfadaki bir soru önceki sayfadaki metin/tablo/şekil/veriye atıf yapıyorsa onu kullan."
+            )
+            if prev_hint:
+                prompt_parts.append(f"\n---\n(Önceki sayfa {prev_num} metin ipucu):\n{prev_hint[:1000]}")
+            user_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}", "detail": "low"},
+                }
+            )
+
+        prompt_parts.append(
+            f"ASIL GÖREV: Son görseldeki {page_num}. sayfadaki TÜM soruları çöz. "
+            f"Her sorunun cevabını en üste yaz, kısa çözümünü ekle ve SADECE {page_num}. sayfa üzerindeki boş alanlara + doğru şıkların üstüne gelecek şekilde ```kitap ... ``` JSON anotasyonlarını eksiksiz üret."
+        )
         if user_prompt:
             prompt_parts.append(f"KULLANICI KOMUTU:\n{user_prompt}")
         if hint:
-            prompt_parts.append(f"\n---\n(Yardımcı metin ipucu):\n{hint[:1500]}")
+            prompt_parts.append(f"\n---\n(Sayfa {page_num} yardımcı metin ipucu):\n{hint[:1500]}")
+
+        user_content.insert(0, {"type": "text", "text": "\n\n".join(prompt_parts)})
+        user_content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"},
+            }
+        )
 
         messages = [
             {"role": "system", "content": SOLVER_SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": [
-                    {"type": "text", "text": "\n\n".join(prompt_parts)},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"},
-                    },
-                ],
+                "content": user_content,
             },
         ]
 
